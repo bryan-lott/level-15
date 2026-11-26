@@ -1,0 +1,15 @@
+contract: xtdb
+  PASS roundtrip_binary_author
+  PASS crdt_concurrent_merge
+  PASS compact_with_concurrent_write
+  PASS search_and_backlinks
+  PASS change_feed_and_read_after_notify
+bench: xtdb
+  bench feed_latency ...
+    feed_latency (14.9s): {"latency_ms":{"n":300,"p50":45.08,"p95":69.18,"p99":72.64,"max":73.52},"lost":0}
+  bench write_throughput ...
+    write_throughput (13.8s): {"writers":8,"appends":2400,"appends_per_sec":173.56,"append_ms":{"n":2400,"p50":48.21,"p95":55.84,"p99":62.65,"max":309.53}}
+  bench load_compact ...
+    load_compact (7.2s): {"blobs":2000,"ingest_ms":6411.87,"load_ms":{"n":5,"p50":10.65,"p95":15.99,"p99":15.99,"max":15.99},"compact_ms":699.29,"blobs_after":1,"snapshot_bytes":326,"load_after_ms":{"n":5,"p50":3.08,"p95":3.45,"p99":3.45,"max":3.45}}
+  bench search ...
+    search (54.5s): {"cards":5000,"index_all_ms":49375.79,"index_to_searchable_ms":111.42,"search_ms":{"n":200,"p50":21.67,"p95":38.17,"p99":48.16,"max":61.48},"avg_hits":20.0,"backlinks_ms":{"n":100,"p50":1.78,"p95":2.32,"p99":3.41,"max":3.67}}
