@@ -1,0 +1,9 @@
+[package]
+name = "l15-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+loro = { workspace = true }
+anyhow = { workspace = true }

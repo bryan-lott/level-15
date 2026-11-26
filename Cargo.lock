@@ -1214,6 +1214,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "l15-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "loro",
+ "serde",
+]
+
+[[package]]
 name = "l15-store"
 version = "0.1.0"
 dependencies = [

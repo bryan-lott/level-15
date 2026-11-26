@@ -1,0 +1,226 @@
+//! Core types for level-15.
+//!
+//! A [`Card`] is a Loro CRDT document holding two texts, `"title"` and `"body"` (Markdown).
+//! Every local edit is committed immediately, so [`Card::export_since`] always includes it.
+//! [`links`] extracts the `[[wiki-link]]` card ids a body refers to (used for backlinks).
+
+use anyhow::Result;
+use loro::{ExportMode, LoroDoc, VersionVector};
+
+pub struct Card {
+    doc: LoroDoc,
+}
+
+impl Card {
+    /// An empty card; `peer` must be unique per writer (it identifies who made each op).
+    pub fn new(peer: u64) -> Self {
+        let doc = LoroDoc::new();
+        doc.set_peer_id(peer).expect("valid peer id");
+        Card { doc }
+    }
+
+    /// Rebuild a card from update/snapshot blobs in any order; duplicates are harmless.
+    pub fn from_updates(peer: u64, updates: &[Vec<u8>]) -> Result<Card> {
+        let mut c = Card::new(peer);
+        for b in updates {
+            c.import(b)?;
+        }
+        Ok(c)
+    }
+
+    pub fn title(&self) -> String {
+        self.doc.get_text("title").to_string()
+    }
+
+    pub fn body(&self) -> String {
+        self.doc.get_text("body").to_string()
+    }
+
+    /// Replace the whole title.
+    pub fn set_title(&mut self, s: &str) -> Result<()> {
+        let t = self.doc.get_text("title");
+        t.delete(0, t.len_unicode())?;
+        t.insert(0, s)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Insert into the body at `pos` (Unicode chars).
+    pub fn insert(&mut self, pos: usize, s: &str) -> Result<()> {
+        self.doc.get_text("body").insert(pos, s)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Delete `len` chars of the body starting at `pos` (Unicode chars).
+    pub fn delete(&mut self, pos: usize, len: usize) -> Result<()> {
+        self.doc.get_text("body").delete(pos, len)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    pub fn version(&self) -> VersionVector {
+        self.doc.oplog_vv()
+    }
+
+    /// Updates made after version `v` (an append-only blob for the store).
+    pub fn export_since(&self, v: &VersionVector) -> Result<Vec<u8>> {
+        Ok(self.doc.export(ExportMode::updates(v))?)
+    }
+
+    /// Merge an update or snapshot blob.
+    pub fn import(&mut self, bytes: &[u8]) -> Result<()> {
+        self.doc.import(bytes)?;
+        Ok(())
+    }
+
+    /// The whole document as one blob (used by compaction).
+    pub fn snapshot(&self) -> Result<Vec<u8>> {
+        Ok(self.doc.export(ExportMode::Snapshot)?)
+    }
+
+    pub fn links(&self) -> Vec<String> {
+        links(&self.body())
+    }
+}
+
+/// Card ids referenced as `[[id]]` or `[[id|label]]`, deduplicated in first-appearance order.
+/// Links inside fenced code blocks (``` or ~~~) and inline code spans are ignored.
+pub fn links(markdown: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut fence: Option<String> = None; // the opening fence marker while inside a block
+    for line in markdown.lines() {
+        let t = line.trim_start();
+        let marker: String = t.chars().take_while(|&c| c == '`' || c == '~').collect();
+        let is_fence = marker.len() >= 3 && marker.chars().all(|c| c == marker.chars().next().unwrap());
+        match &fence {
+            Some(open) => {
+                // Close on a fence of the same char, at least as long, with nothing after it.
+                if is_fence && marker.starts_with(open.as_str()) && t[marker.len()..].trim().is_empty() {
+                    fence = None;
+                }
+                continue;
+            }
+            None if is_fence => {
+                fence = Some(marker);
+                continue;
+            }
+            None => {}
+        }
+        for id in line_links(line) {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Wiki links in one line, skipping inline code spans (a run of N backticks closed by N).
+fn line_links(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        if rest.starts_with('`') {
+            let n = rest.len() - rest.trim_start_matches('`').len();
+            let ticks = &rest[..n];
+            match rest[n..].find(ticks) {
+                Some(end) => rest = &rest[n + end + n..],
+                None => rest = &rest[n..], // unclosed: the backticks are literal
+            }
+        } else if let Some(after) = rest.strip_prefix("[[") {
+            match after.find("]]") {
+                // A `[[` before the close means this one is unclosed; rescan from there.
+                Some(end) if after[..end].contains("[[") => rest = after,
+                Some(end) => {
+                    let id = after[..end].split('|').next().unwrap_or("").trim();
+                    if !id.is_empty() {
+                        out.push(id.to_string());
+                    }
+                    rest = &after[end + 2..];
+                }
+                None => rest = after,
+            }
+        } else {
+            let mut chars = rest.chars();
+            chars.next();
+            rest = chars.as_str();
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sync(from: &Card, to: &mut Card) {
+        to.import(&from.export_since(&to.version()).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn concurrent_edits_converge() {
+        let mut a = Card::new(1);
+        let mut b = Card::new(2);
+        a.insert(0, "Hello world").unwrap();
+        sync(&a, &mut b);
+        a.insert(5, ",").unwrap();
+        b.insert(11, "!").unwrap();
+        sync(&a, &mut b);
+        sync(&b, &mut a);
+        assert_eq!(a.body(), b.body());
+        assert_eq!(a.body(), "Hello, world!");
+    }
+
+    #[test]
+    fn from_updates_ignores_order_and_duplicates() {
+        let mut c = Card::new(1);
+        let v0 = c.version();
+        c.insert(0, "Hello").unwrap();
+        let blob1 = c.export_since(&v0).unwrap();
+        let v1 = c.version();
+        c.insert(5, " world").unwrap();
+        let blob2 = c.export_since(&v1).unwrap();
+        let r = Card::from_updates(9, &[blob2.clone(), blob1.clone(), blob2, blob1]).unwrap();
+        assert_eq!(r.body(), "Hello world");
+    }
+
+    #[test]
+    fn snapshot_roundtrip() {
+        let mut c = Card::new(1);
+        c.insert(0, "snap test").unwrap();
+        c.set_title("Title").unwrap();
+        let r = Card::from_updates(2, &[c.snapshot().unwrap()]).unwrap();
+        assert_eq!((r.title(), r.body()), ("Title".into(), "snap test".into()));
+    }
+
+    #[test]
+    fn title_replace_and_delete() {
+        let mut c = Card::new(1);
+        assert_eq!(c.title(), "");
+        c.set_title("First").unwrap();
+        c.set_title("Second").unwrap();
+        assert_eq!(c.title(), "Second");
+        c.insert(0, "héllo wörld").unwrap();
+        c.delete(5, 6).unwrap();
+        assert_eq!(c.body(), "héllo");
+        assert_eq!(c.links(), Vec::<String>::new());
+    }
+
+    fn l(md: &str) -> Vec<String> {
+        links(md)
+    }
+
+    #[test]
+    fn links_cases() {
+        assert_eq!(l("See [[42]] and [[99]]."), ["42", "99"]);
+        assert_eq!(l("[[42|My Card]] [[ 99 | x]]"), ["42", "99"]);
+        assert_eq!(l("[[3]] [[1]] [[3]] [[2]] [[1]]"), ["3", "1", "2"]);
+        assert_eq!(l("[[1]]\n```\n[[2]]\n```\n[[3]]"), ["1", "3"]);
+        assert_eq!(l("[[1]]\n~~~rust\n[[2]]\n```\n[[4]]\n~~~\n[[3]]"), ["1", "3"]);
+        assert_eq!(l("[[1]] `[[2]]` ``a ` [[5]]`` [[3]]"), ["1", "3"]);
+        assert_eq!(l("[[42]] [[]] [[ |x]] [[99]]"), ["42", "99"]);
+        assert_eq!(l("See [[café|coffee]] and [[日本語]]."), ["café", "日本語"]);
+        assert_eq!(l("unclosed [[x and `tick [[7]]"), ["7"]);
+    }
+}
