@@ -1,0 +1,120 @@
+{
+  "store": "surreal",
+  "contract": {
+    "roundtrip_binary_author": {
+      "ok": true,
+      "ms": 19,
+      "detail": {
+        "cross_instance_visible_ms": 0
+      }
+    },
+    "crdt_concurrent_merge": {
+      "ok": true,
+      "ms": 52,
+      "detail": {
+        "merged": "Helloraed , world!!"
+      }
+    },
+    "compact_with_concurrent_write": {
+      "ok": true,
+      "ms": 43,
+      "detail": {}
+    },
+    "search_and_backlinks": {
+      "ok": true,
+      "ms": 52,
+      "detail": {
+        "index_to_searchable_ms": 1
+      }
+    },
+    "change_feed_and_read_after_notify": {
+      "ok": true,
+      "ms": 314,
+      "detail": {
+        "first_notify_ms": 7
+      }
+    },
+    "search_probes": {
+      "stemming_run": true,
+      "stemming_plan": true,
+      "accent_folding": true,
+      "ranked_by_relevance": true,
+      "title_searchable": true,
+      "fragment_false_hit": false
+    },
+    "passed": 5,
+    "failed": 0
+  },
+  "bench": {
+    "feed_latency": {
+      "latency_ms": {
+        "n": 300,
+        "p50": 4.38,
+        "p95": 7.15,
+        "p99": 9.85,
+        "max": 37.0
+      },
+      "lost": 0
+    },
+    "write_throughput": {
+      "writers": 8,
+      "appends": 2400,
+      "appends_per_sec": 679.41,
+      "append_ms": {
+        "n": 2400,
+        "p50": 11.02,
+        "p95": 16.25,
+        "p99": 22.79,
+        "max": 30.78
+      }
+    },
+    "load_compact": {
+      "blobs": 2000,
+      "ingest_ms": 1258.36,
+      "load_ms": {
+        "n": 5,
+        "p50": 7.32,
+        "p95": 8.19,
+        "p99": 8.19,
+        "max": 8.19
+      },
+      "compact_ms": 391.64,
+      "blobs_after": 1,
+      "snapshot_bytes": 326,
+      "load_after_ms": {
+        "n": 5,
+        "p50": 1.47,
+        "p95": 2.03,
+        "p99": 2.03,
+        "max": 2.03
+      }
+    },
+    "search": {
+      "cards": 5000,
+      "index_all_ms": 8319.73,
+      "index_to_searchable_ms": 16.6,
+      "search_ms": {
+        "n": 200,
+        "p50": 4.13,
+        "p95": 6.03,
+        "p99": 7.81,
+        "max": 8.19
+      },
+      "avg_hits": 20.0,
+      "backlinks_ms": {
+        "n": 100,
+        "p50": 2.47,
+        "p95": 2.99,
+        "p99": 3.67,
+        "max": 3.96
+      }
+    }
+  },
+  "resources": {
+    "ready_s": 0.73,
+    "mem_idle_mib": 145.9,
+    "mem_after_bench_mib": 301.0,
+    "data_bytes_after_bench": 84023808,
+    "image_bytes": 99106849
+  }
+}

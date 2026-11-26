@@ -1,0 +1,20 @@
+syncSource:
+  replicaSet:
+    hostAndPort: "bo-mongo:27017"
+    scramAuth:
+      username: mongotUser
+      authSource: admin
+      passwordFile: /etc/mongot/secrets/passwordFile
+storage:
+  dataPath: "/var/lib/mongot"
+server:
+  grpc:
+    address: "0.0.0.0:27028"
+    tls:
+      mode: "disabled"
+metrics:
+  enabled: false
+healthCheck:
+  address: "0.0.0.0:8080"
+logging:
+  verbosity: INFO

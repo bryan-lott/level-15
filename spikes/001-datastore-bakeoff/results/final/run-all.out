@@ -1,0 +1,25 @@
+=== postgres
+postgres {'ready_s': 5.11, 'mem_idle_mib': 24.4, 'mem_after_bench_mib': 42.1, 'data_bytes_after_bench': 71081558, 'image_bytes': 168524163} contract passed 5 failed 0
+=== xtdb
+Traceback (most recent call last):
+  File "<stdin>", line 4, in <module>
+  File "/home/blott/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/__init__.py", line 298, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/home/blott/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/home/blott/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/blott/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+=== surreal
+surreal {'ready_s': 0.26, 'mem_idle_mib': 145.7, 'mem_after_bench_mib': 305.1, 'data_bytes_after_bench': 0, 'image_bytes': 99106849} contract passed 5 failed 0
+=== couch
+couch {'ready_s': 2.33, 'mem_idle_mib': 273.2, 'mem_after_bench_mib': 389.1, 'data_bytes_after_bench': 11947100, 'image_bytes': 301930152} contract passed 5 failed 0
+=== mongo
+mongo {'ready_s': 4.89, 'mem_idle_mib': 400.6, 'mem_after_bench_mib': 567.9, 'data_bytes_after_bench': 217723857, 'image_bytes': 593019789} contract passed 5 failed 0

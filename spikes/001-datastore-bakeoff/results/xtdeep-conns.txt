@@ -1,0 +1,11 @@
+conns: opened 20 of 20; concurrent SELECT 1 ok on 20
+conns: opened 40 of 40; concurrent SELECT 1 ok on 40
+conns: connect #41 timed out
+conns: opened 41 of 50; concurrent SELECT 1 ok on 41
+conns: connect #41 timed out
+conns: opened 41 of 64; concurrent SELECT 1 ok on 41
+conns: connect #41 timed out
+conns: opened 41 of 100; concurrent SELECT 1 ok on 41
+conns: connect #41 timed out
+conns: opened 41 of 100; concurrent SELECT 1 ok on 41
+conns: opened 100 of 100; concurrent SELECT 1 ok on 100

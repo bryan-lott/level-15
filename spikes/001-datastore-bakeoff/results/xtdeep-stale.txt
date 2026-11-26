@@ -1,0 +1,2 @@
+cross-connection read (await_token=false): visible on first read 200/200; time-to-visible ms n=200 p50=2.75 p95=3.76 p99=4.94 max=82.65
+cross-connection read (await_token=true): visible on first read 200/200; time-to-visible ms n=200 p50=3.94 p95=5.17 p99=6.17 max=11.31

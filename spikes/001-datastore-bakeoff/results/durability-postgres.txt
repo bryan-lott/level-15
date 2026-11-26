@@ -1,0 +1,1 @@
+postgres: acked=586 during 5s single-writer run; after SIGKILL+restart: {"acked": 586, "missing": 0}; restart_to_verified_s=1.41; writer: write failed after 586 acks

@@ -1,0 +1,4 @@
+insert blob-like small              n=400 p50=8.45 p95=12.21 p99=17.44 max=114.74
+insert index-like 720B body         n=400 p50=7.72 p95=11.21 p99=14.62 max=19.76
+insert index-like body+links[]      n=400 p50=7.60 p95=10.98 p99=14.29 max=19.35
+insert upsert same 50 ids           n=400 p50=7.04 p95=10.12 p99=14.09 max=159.78

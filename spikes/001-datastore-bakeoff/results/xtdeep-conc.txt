@@ -1,0 +1,5 @@
+conc tasks= 1 conns= 1: 100 inserts in 0.75s = 134/s
+conc tasks= 4 conns= 4: 400 inserts in 1.49s = 269/s
+conc tasks=16 conns=16: 1600 inserts in 1.66s = 964/s
+conc tasks=16 conns= 4: 1600 inserts in 5.78s = 277/s
+conc tasks= 8 conns= 8: 800 inserts in 1.54s = 520/s

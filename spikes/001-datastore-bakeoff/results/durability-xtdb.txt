@@ -1,0 +1,1 @@
+xtdb: acked=251 during 5s single-writer run; after SIGKILL+restart: {"acked": 251, "missing": 0}; restart_to_verified_s=13.04; writer: write failed after 251 acks

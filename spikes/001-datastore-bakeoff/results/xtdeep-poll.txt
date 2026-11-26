@@ -1,0 +1,6 @@
+idle: 0.70% 0.54% 0.52%
+subscribers=1 interval=50ms: cpu samples 4.00% 5.07% 3.96% 2.95% | poll: 1 subscribers x 50ms for 25s = 477 polls
+subscribers=10 interval=50ms: cpu samples 21.48% 13.41% 36.33% 23.43% | poll: 10 subscribers x 50ms for 25s = 4790 polls
+subscribers=10 interval=250ms: cpu samples 2.43% 2.90% 4.44% 56.74% | poll: 10 subscribers x 250ms for 25s = 1000 polls
+subscribers=30 interval=50ms: cpu samples 27.26% 19.33% 22.44% 22.40% | poll: 30 subscribers x 50ms for 25s = 14479 polls
+mem after: 512MiB / 3GiB

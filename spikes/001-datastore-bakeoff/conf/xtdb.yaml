@@ -1,0 +1,15 @@
+server:
+  host: '*'
+  port: 5432
+  # Undocumented: bounds concurrent pgwire connections (default 42); extras queue and hang.
+  numThreads: 128
+flightSql:
+  host: '*'
+  port: 3000
+log: !Local
+  path: "/var/lib/xtdb/log"
+storage: !Local
+  path: "/var/lib/xtdb/buffers"
+healthz:
+  host: '*'
+  port: 8080

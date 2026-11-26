@@ -1,0 +1,5 @@
+scan: inserted 20000 in 2.0s (500-row statements)
+scan 20000: substring search n=30 p50=2.41 p95=4.80 p99=38.88 max=38.88
+scan 20000: backlinks via UNNEST n=30 p50=190.65 p95=223.03 p99=250.88 max=250.88
+scan 20000: backlinks via link table (dst = $1) n=30 p50=5.22 p95=7.27 p99=30.95 max=30.95
+scan 20000: rare-term search (full scan) n=30 p50=9.99 p95=41.62 p99=54.46 max=54.46

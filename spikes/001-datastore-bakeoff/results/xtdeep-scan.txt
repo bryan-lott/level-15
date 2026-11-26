@@ -1,0 +1,7 @@
+scan: inserted 5000 in 0.4s (500-row statements)
+scan 5000: substring search n=30 p50=2.91 p95=5.80 p99=87.45 max=87.45
+scan 5000: backlinks via UNNEST n=30 p50=49.14 p95=132.63 p99=193.82 max=193.82
+scan: inserted 20000 in 1.7s (500-row statements)
+scan 20000: substring search n=30 p50=2.99 p95=4.25 p99=12.19 max=12.19
+scan 20000: backlinks via UNNEST n=30 p50=187.94 p95=246.60 p99=277.59 max=277.59
+mem: 669.6MiB / 3GiB

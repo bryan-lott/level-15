@@ -1,0 +1,6 @@
+=== xtdb
+xtdb {'ready_s': 11.67, 'mem_idle_mib': 450.5, 'mem_after_bench_mib': 538.6, 'data_bytes_after_bench': 98494761, 'image_bytes': 147274560} contract passed 5 failed 0
+=== surreal
+surreal {'ready_s': 0.73, 'mem_idle_mib': 145.9, 'mem_after_bench_mib': 301.0, 'data_bytes_after_bench': 84023808, 'image_bytes': 99106849} contract passed 5 failed 0
+=== xtdb-lowmem
+xtdb-lowmem {'ready_s': 10.9, 'mem_idle_mib': 315.6, 'mem_after_bench_mib': 416.7, 'data_bytes_after_bench': 98494641, 'image_bytes': 147274560} contract passed 5 failed 0

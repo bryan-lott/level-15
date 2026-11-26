@@ -1,0 +1,4 @@
+target/
+conf/mongo.key
+conf/mongot.pw
+conf/couch.ini
