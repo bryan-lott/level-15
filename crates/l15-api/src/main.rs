@@ -28,6 +28,6 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("binding {bind}"))?;
     eprintln!("level-15 API on http://{bind} (store: {})", store.name());
-    axum::serve(listener, l15_api::app(store)).await?;
+    axum::serve(listener, l15_api::app(store).await).await?;
     Ok(())
 }

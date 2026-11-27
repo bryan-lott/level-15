@@ -5,7 +5,7 @@ use serde_json::json;
 
 #[tokio::test]
 async fn finds_cards_with_titles() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let z = create(&app, "Zebras", "striped horses").await;
     create(&app, "Lions", "big cats").await;
     let (s, v) = get_json(&app, "/search?q=striped").await;
@@ -17,7 +17,7 @@ async fn finds_cards_with_titles() {
 
 #[tokio::test]
 async fn respects_limit_and_requires_q() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     for i in 0..5 {
         create(&app, &format!("Card {i}"), "common word").await;
     }

@@ -11,9 +11,9 @@ use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-pub fn app() -> (Router, Arc<dyn Store>) {
+pub async fn app() -> (Router, Arc<dyn Store>) {
     let store: Arc<dyn Store> = Arc::new(Mem::new());
-    (l15_api::app(store.clone()), store)
+    (l15_api::app(store.clone()).await, store)
 }
 
 /// Send a request; returns status and raw body bytes.

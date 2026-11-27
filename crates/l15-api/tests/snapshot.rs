@@ -8,7 +8,7 @@ use l15_core::Card;
 
 #[tokio::test]
 async fn snapshot_rebuilds_card() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let id = create(&app, "Snap", "hello").await;
     let (s, bytes) = send(
         &app,
@@ -24,7 +24,7 @@ async fn snapshot_rebuilds_card() {
 
 #[tokio::test]
 async fn unknown_card_is_404() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let (s, _) = send(
         &app,
         Request::get("/cards/nope/snapshot")

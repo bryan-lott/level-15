@@ -4,7 +4,7 @@ use common::*;
 
 #[tokio::test]
 async fn lists_linking_cards() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let t = create(&app, "Target", "").await;
     let a = create(&app, "A", &format!("[[{t}]]")).await;
     let b = create(&app, "B", &format!("see [[{t}|it]]")).await;
