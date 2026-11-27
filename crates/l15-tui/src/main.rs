@@ -84,7 +84,7 @@ async fn run(session: &mut Session, client: &Client) -> Result<()> {
                 Some(Err(e)) => return Err(e.into()),
                 None => return Ok(()),
             },
-            Some(id) = changes.next() => session.on_change(&id).await,
+            Some(change) = changes.next() => session.on_change(&change).await,
             _ = due => session.flush().await,
         }
     }

@@ -1,4 +1,4 @@
-use l15_client::Client;
+use l15_client::{Change, Client};
 use l15_store::{Store, mem::Mem};
 use l15_tui::session::{DEBOUNCE, Session};
 use l15_tui::state::{Cmd, Focus, Op};
@@ -57,14 +57,14 @@ async fn open_edit_debounced_push_and_remote_edit_keeps_cursor() {
     api.post_update(&a, &remote.export_since(&v).unwrap())
         .await
         .unwrap();
-    s.on_change(&a).await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
     let ed = s.app.editor.as_ref().unwrap();
     assert_eq!(ed.body(), ">>> hello world!");
     assert_eq!(ed.cursor, 16);
 
     // Unpushed local edits survive an incoming remote edit.
     s.run(Cmd::Edit(Op::Delete { pos: 15, len: 1 })).await;
-    s.on_change(&a).await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
     assert_eq!(s.app.editor.as_ref().unwrap().body(), ">>> hello world");
     s.flush().await;
     assert_eq!(api.get(&a).await.unwrap().body, ">>> hello world");
@@ -78,4 +78,32 @@ async fn new_card_opens_in_editor_and_appears_in_list() {
     assert_eq!(s.app.focus, Focus::Editor);
     assert_eq!(s.app.list.hits.len(), 1);
     assert!(!s.run(Cmd::Quit).await);
+}
+
+#[tokio::test]
+async fn resync_and_reconnect_repull_open_card_and_list() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    for gap in [Change::Resync, Change::Reconnected] {
+        let mut s = Session::new(Client::new(&url));
+        s.run(Cmd::Open(a.clone())).await;
+        // Remote edit whose change event the session never sees.
+        let mut remote =
+            l15_core::Card::from_updates(99, &[api.snapshot(&a).await.unwrap()]).unwrap();
+        let v = remote.version();
+        let at = remote.body().chars().count();
+        remote.insert(at, "!").unwrap();
+        api.post_update(&a, &remote.export_since(&v).unwrap())
+            .await
+            .unwrap();
+        let fresh = api.create("Fresh", "").await.unwrap();
+        let before = s.app.editor.as_ref().unwrap().body();
+        let server = api.get(&a).await.unwrap().body;
+        assert_ne!(before, server, "session is stale before the gap signal");
+        s.on_change(&gap).await;
+        let body = s.app.editor.as_ref().unwrap().body();
+        assert_eq!(body, server, "{gap:?}");
+        assert!(s.app.list.hits.iter().any(|h| h.id == fresh), "{gap:?}");
+    }
 }

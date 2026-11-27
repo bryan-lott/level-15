@@ -1,6 +1,6 @@
 //! Glue between `App` state and the API: performs `Cmd`s, debounces pushes, merges remote edits.
 use crate::state::{App, Cmd, Editor, Op};
-use l15_client::{Client, LiveCard};
+use l15_client::{Change, Client, LiveCard};
 use std::time::{Duration, Instant};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -113,10 +113,11 @@ impl Session {
         }
     }
 
-    /// Handle a card id from the change stream: merge into the open card, refresh views.
-    pub async fn on_change(&mut self, changed: &str) {
+    /// Handle an item from the change stream: merge into the open card, refresh views. A gap
+    /// or reconnect re-pulls the open card even if no event names it.
+    pub async fn on_change(&mut self, change: &Change) {
         if let Some(live) = self.live.as_mut() {
-            match live.on_change(changed).await {
+            match live.apply(change).await {
                 Ok(true) => {
                     let body = live.body();
                     if let Some(ed) = self.app.editor.as_mut() {

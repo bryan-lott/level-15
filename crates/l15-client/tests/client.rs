@@ -1,5 +1,5 @@
 use futures::StreamExt;
-use l15_client::{Client, LiveCard};
+use l15_client::{Change, Client, LiveCard};
 use l15_store::{Store, mem::Mem};
 use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
@@ -85,19 +85,35 @@ async fn changes_stream_yields_ids() {
         }
     });
     let got = timeout(T, ch.next()).await.unwrap().unwrap();
-    assert_eq!(got, first.await.unwrap());
+    assert_eq!(got, Change::CardChanged(first.await.unwrap()));
+}
+
+/// Serve `app` on `addr` from its own runtime, so dropping the returned handle really closes
+/// every open connection (aborting an `axum::serve` task leaves accepted connections alive).
+fn serve_killable(addr: std::net::SocketAddr, app: axum::Router) -> tokio::runtime::Runtime {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let l = std::net::TcpListener::bind(addr).unwrap();
+    l.set_nonblocking(true).unwrap();
+    rt.spawn(async move {
+        let l = tokio::net::TcpListener::from_std(l).unwrap();
+        axum::serve(l, app).await.unwrap()
+    });
+    rt
 }
 
 #[tokio::test]
-async fn changes_stream_reconnects() {
+async fn changes_stream_reports_reconnect_after_real_disconnect() {
     let store: Arc<dyn Store> = Arc::new(Mem::new());
     let app = l15_api::app(store.clone());
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    let h = tokio::spawn({
-        let app = app.clone();
-        async move { axum::serve(l, app).await.unwrap() }
-    });
+    let addr = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let rt = serve_killable(addr, app.clone());
     let c = Client::new(&format!("http://{addr}"));
     let mut ch = Box::pin(c.changes());
     let c2 = c.clone();
@@ -107,25 +123,24 @@ async fn changes_stream_reconnects() {
     });
     assert_eq!(
         timeout(T, ch.next()).await.unwrap().unwrap(),
-        id1.await.unwrap()
+        Change::CardChanged(id1.await.unwrap())
     );
-    // Kill the server (drops open connections), then bring it back on the same port.
-    h.abort();
-    let _ = h.await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let l = tokio::net::TcpListener::bind(addr).await.unwrap();
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    let c3 = c.clone();
-    let id2 = tokio::spawn(async move {
-        // Retry until the stream has reconnected and sees the event.
-        loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            c3.create("B", "").await.unwrap();
-        }
-    });
+    // Kill the server and every connection it holds, then bring it back on the same port.
+    rt.shutdown_background();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rt2 = serve_killable(addr, app);
+    // The consumer is told about the gap before anything else on the new connection...
     let got = timeout(T, ch.next()).await.unwrap().unwrap();
-    id2.abort();
-    assert!(!got.is_empty());
+    assert_eq!(got, Change::Reconnected);
+    assert!(got.needs_resync());
+    // ...and the new connection works.
+    let c3 = c.clone();
+    let id2 = tokio::spawn(async move { c3.create("B", "").await.unwrap() });
+    assert_eq!(
+        timeout(T, ch.next()).await.unwrap().unwrap(),
+        Change::CardChanged(id2.await.unwrap())
+    );
+    rt2.shutdown_background();
 }
 
 #[tokio::test]
@@ -201,7 +216,7 @@ async fn live_card_follows_change_events() {
     assert!(!a.on_change(&other).await.unwrap());
     timeout(T, async {
         while let Some(changed) = ch.next().await {
-            if a.on_change(&changed).await.unwrap() {
+            if a.apply(&changed).await.unwrap() {
                 break;
             }
         }
@@ -210,4 +225,99 @@ async fn live_card_follows_change_events() {
     .unwrap();
     driver.await.unwrap();
     assert_eq!(a.body(), "base!");
+}
+
+/// Mem store whose change feed reports one error (a gap) on demand.
+struct Flaky {
+    inner: Mem,
+    fail_next: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl Store for Flaky {
+    fn name(&self) -> &'static str {
+        "flaky"
+    }
+    async fn reset(&self) -> anyhow::Result<()> {
+        self.inner.reset().await
+    }
+    async fn append(&self, card: &str, author: &str, bytes: &[u8]) -> anyhow::Result<String> {
+        self.inner.append(card, author, bytes).await
+    }
+    async fn load(&self, card: &str) -> anyhow::Result<Vec<l15_store::Blob>> {
+        self.inner.load(card).await
+    }
+    async fn compact(
+        &self,
+        card: &str,
+        author: &str,
+        snapshot: &[u8],
+        covered: &[String],
+    ) -> anyhow::Result<()> {
+        self.inner.compact(card, author, snapshot, covered).await
+    }
+    async fn put_index(&self, c: &str, t: &str, b: &str, l: &[String]) -> anyhow::Result<()> {
+        self.inner.put_index(c, t, b, l).await
+    }
+    async fn search(&self, q: &str, limit: usize) -> anyhow::Result<Vec<String>> {
+        self.inner.search(q, limit).await
+    }
+    async fn backlinks(&self, card: &str) -> anyhow::Result<Vec<String>> {
+        self.inner.backlinks(card).await
+    }
+    async fn subscribe(
+        &self,
+    ) -> anyhow::Result<futures::stream::BoxStream<'static, anyhow::Result<String>>> {
+        let flag = self.fail_next.clone();
+        Ok(self
+            .inner
+            .subscribe()
+            .await?
+            .map(move |r| match r {
+                Ok(_) if flag.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+                    Err(anyhow::anyhow!("feed lagged"))
+                }
+                other => other,
+            })
+            .boxed())
+    }
+}
+
+#[tokio::test]
+async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
+    let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let store: Arc<dyn Store> = Arc::new(Flaky {
+        inner: Mem::new(),
+        fail_next: fail_next.clone(),
+    });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let app = l15_api::app(store);
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let c = Client::new(&url);
+    let id = c.create("T", "base").await.unwrap();
+    let mut open = LiveCard::open(c.clone(), &id).await.unwrap();
+    let mut writer = LiveCard::open(c.clone(), &id).await.unwrap();
+    let mut ch = Box::pin(c.changes());
+    // Connect, then make the feed drop the event for the next write.
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        writer.insert(4, "!");
+        writer.push().await.unwrap();
+        // A later write comes through as a normal event.
+        c.create("later", "").await.unwrap()
+    });
+    let got = timeout(T, ch.next()).await.unwrap().unwrap();
+    assert_eq!(got, Change::Resync, "gap must be surfaced, not skipped");
+    assert!(got.needs_resync());
+    // The id was never announced, so only the resync signal can bring the open card up to date.
+    assert_eq!(open.body(), "base");
+    assert!(open.apply(&got).await.unwrap());
+    assert_eq!(open.body(), "base!");
+    let later = driver.await.unwrap();
+    assert_eq!(
+        timeout(T, ch.next()).await.unwrap().unwrap(),
+        Change::CardChanged(later)
+    );
 }
