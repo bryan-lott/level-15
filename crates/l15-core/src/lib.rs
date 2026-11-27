@@ -120,16 +120,37 @@ pub fn links(markdown: &str) -> Vec<String> {
     out
 }
 
+/// Offset just past the first backtick run of exactly `n` in `s` (no escapes inside code spans).
+fn closing_run(s: &str, n: usize) -> Option<usize> {
+    let mut i = 0;
+    while i < s.len() {
+        if s.as_bytes()[i] == b'`' {
+            let len = s[i..].len() - s[i..].trim_start_matches('`').len();
+            if len == n {
+                return Some(i + len);
+            }
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 /// Wiki links in one line, skipping inline code spans (a run of N backticks closed by N).
 fn line_links(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
     while !rest.is_empty() {
-        if rest.starts_with('`') {
+        if let Some(tail) = rest.strip_prefix('\\') {
+            // Backslash escapes the next char (`\[[x]]`, `\``); a lone trailing one is literal.
+            let mut chars = tail.chars();
+            chars.next();
+            rest = chars.as_str();
+        } else if rest.starts_with('`') {
             let n = rest.len() - rest.trim_start_matches('`').len();
-            let ticks = &rest[..n];
-            match rest[n..].find(ticks) {
-                Some(end) => rest = &rest[n + end + n..],
+            match closing_run(&rest[n..], n) {
+                Some(end) => rest = &rest[n + end..],
                 None => rest = &rest[n..], // unclosed: the backticks are literal
             }
         } else if let Some(after) = rest.strip_prefix("[[") {
@@ -214,6 +235,20 @@ mod tests {
 
     fn l(md: &str) -> Vec<String> {
         links(md)
+    }
+
+    #[test]
+    fn links_escapes_and_exact_backtick_runs() {
+        // A longer run does not close a shorter one; the span ends at the exact-length run.
+        assert_eq!(l("``code ``` [[no]] `` [[yes]]"), ["yes"]);
+        // With no exact-length closer the backticks are literal (CommonMark), as for a lone `.
+        assert_eq!(l("``code ``` [[lit]]"), ["lit"]);
+        assert_eq!(l("``a ``` b`` [[1]]"), ["1"]);
+        assert_eq!(l(r"\[[escaped]]"), Vec::<String>::new());
+        assert_eq!(l(r"\[[escaped]] [[2]]"), ["2"]);
+        assert_eq!(l(r"\\[[3]]"), ["3"]);
+        assert_eq!(l(r"\`[[4]]`"), ["4"]);
+        assert_eq!(l("`a` [[5]] ``b`c`` [[6]]"), ["5", "6"]);
     }
 
     #[test]
