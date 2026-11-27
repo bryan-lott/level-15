@@ -63,12 +63,12 @@ async fn backlinks_and_search() {
 }
 
 #[tokio::test]
-async fn author_header_is_sent() {
+async fn writes_are_attributed_by_the_server() {
     let (url, store) = serve().await;
-    let c = Client::new(&url).with_author("alice");
+    let c = Client::new(&url);
     let id = c.create("T", "x").await.unwrap();
     let blobs = store.load(&id).await.unwrap();
-    assert_eq!(blobs[0].author, "alice");
+    assert_eq!(blobs[0].author, l15_api::DEFAULT_AUTHOR);
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn changes_stream_reconnects() {
 #[tokio::test]
 async fn live_card_push_sends_only_new_ops() {
     let (url, store) = serve().await;
-    let c = Client::new(&url).with_author("bob");
+    let c = Client::new(&url);
     let id = c.create("T", "hello").await.unwrap();
     let mut lc = LiveCard::open(c.clone(), &id).await.unwrap();
     assert_eq!(lc.body(), "hello");
@@ -154,12 +154,8 @@ async fn two_live_cards_converge() {
     let (url, _) = serve().await;
     let c = Client::new(&url);
     let id = c.create("T", "0123456789").await.unwrap();
-    let mut a = LiveCard::open(c.clone().with_author("a"), &id)
-        .await
-        .unwrap();
-    let mut b = LiveCard::open(c.clone().with_author("b"), &id)
-        .await
-        .unwrap();
+    let mut a = LiveCard::open(c.clone(), &id).await.unwrap();
+    let mut b = LiveCard::open(c.clone(), &id).await.unwrap();
     a.insert(0, "AAA");
     b.insert(10, "BBB");
     b.delete(2, 3);

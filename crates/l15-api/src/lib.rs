@@ -9,12 +9,15 @@
 //! - `GET  /search?q=..&limit=..`  -> `[{id, title}, ...]`
 //! - `GET  /changes`               Server-Sent Events: one `data: <card id>` per change
 //!
-//! The author of a write comes from the `x-l15-author` header (default "anonymous").
+//! Write attribution is server-controlled: every blob is stored with the server's single-operator
+//! identity (`AppState::author`, default `"operator"`, set via `app_with_author` / `L15_AUTHOR`).
+//! The `x-l15-author` request header is ignored. This is an audit label for a localhost
+//! single-operator API, not authentication; callers are not identified or verified.
 pub mod routes;
 
 use axum::{
     Router,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -25,9 +28,19 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn Store>,
+    /// Author recorded on every write; never taken from the request.
+    pub author: Arc<str>,
 }
 
+/// Identity recorded on writes unless configured otherwise.
+pub const DEFAULT_AUTHOR: &str = "operator";
+
 pub fn app(store: Arc<dyn Store>) -> Router {
+    app_with_author(store, DEFAULT_AUTHOR)
+}
+
+/// Like [`app`], with a server-configured author for all writes.
+pub fn app_with_author(store: Arc<dyn Store>, author: &str) -> Router {
     Router::new()
         .route("/cards", post(routes::create_card::handler))
         .route("/cards/{id}", get(routes::get_card::handler))
@@ -36,15 +49,10 @@ pub fn app(store: Arc<dyn Store>) -> Router {
         .route("/cards/{id}/backlinks", get(routes::backlinks::handler))
         .route("/search", get(routes::search::handler))
         .route("/changes", get(routes::changes::handler))
-        .with_state(AppState { store })
-}
-
-/// Author of a write, from the `x-l15-author` header.
-pub fn author(h: &HeaderMap) -> String {
-    h.get("x-l15-author")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("anonymous")
-        .to_string()
+        .with_state(AppState {
+            store,
+            author: author.into(),
+        })
 }
 
 /// Load every blob of `id` and merge them. `None` if the card has no blobs (doesn't exist).
