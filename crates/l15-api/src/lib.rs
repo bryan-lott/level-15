@@ -9,12 +9,15 @@
 //! - `GET  /search?q=..&limit=..`  -> `[{id, title}, ...]`
 //! - `GET  /changes`               Server-Sent Events: one `data: <card id>` per change
 //!
-//! The author of a write comes from the `x-l15-author` header (default "anonymous").
+//! Write attribution is server-controlled: every blob is stored with the server's single-operator
+//! identity (`AppState::author`, default `"operator"`, set via `app_with_author` / `L15_AUTHOR`).
+//! The `x-l15-author` request header is ignored. This is an audit label for a localhost
+//! single-operator API, not authentication; callers are not identified or verified.
 pub mod routes;
 
 use axum::{
     Router,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -31,7 +34,12 @@ use std::{
 pub struct AppState {
     pub store: Arc<dyn Store>,
     pub indexer: Indexer,
+    /// Author recorded on every write; never taken from the request.
+    pub author: Arc<str>,
 }
+
+/// Identity recorded on writes unless configured otherwise.
+pub const DEFAULT_AUTHOR: &str = "operator";
 
 /// Serializes reindexing per card. Every reindex (inline after a write, or from the worker)
 /// runs under the card's lock and *reloads* the card's blobs inside it, so whichever reindex
@@ -69,7 +77,12 @@ impl Indexer {
 /// Must be called inside a Tokio runtime. Subscribes to the change feed before returning, so
 /// any write made after `app` returns is seen by the worker.
 pub async fn app(store: Arc<dyn Store>) -> Router {
-    app_with(store, Recovery::default()).await
+    app_with(store, DEFAULT_AUTHOR, Recovery::default()).await
+}
+
+/// Like [`app`], with a server-configured author for all writes.
+pub async fn app_with_author(store: Arc<dyn Store>, author: &str) -> Router {
+    app_with(store, author, Recovery::default()).await
 }
 
 /// Timing and size limits for the reindex worker's recovery sweeps.
@@ -93,8 +106,8 @@ impl Default for Recovery {
     }
 }
 
-/// Like [`app`], with explicit recovery limits.
-pub async fn app_with(store: Arc<dyn Store>, recovery: Recovery) -> Router {
+/// Like [`app`], with an explicit write author and recovery limits.
+pub async fn app_with(store: Arc<dyn Store>, author: &str, recovery: Recovery) -> Router {
     let feed = match store.subscribe().await {
         Ok(f) => Some(f),
         Err(e) => {
@@ -112,7 +125,11 @@ pub async fn app_with(store: Arc<dyn Store>, recovery: Recovery) -> Router {
         .route("/cards/{id}/backlinks", get(routes::backlinks::handler))
         .route("/search", get(routes::search::handler))
         .route("/changes", get(routes::changes::handler))
-        .with_state(AppState { store, indexer })
+        .with_state(AppState {
+            store,
+            indexer,
+            author: author.into(),
+        })
 }
 
 /// Background task: for every card id on the change feed, reload the card and reindex it.
@@ -240,14 +257,6 @@ async fn reindex_id(store: &dyn Store, id: &str) -> Result<(), ApiError> {
         reindex(store, id, &card).await?;
     }
     Ok(())
-}
-
-/// Author of a write, from the `x-l15-author` header.
-pub fn author(h: &HeaderMap) -> String {
-    h.get("x-l15-author")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("anonymous")
-        .to_string()
 }
 
 /// Load every blob of `id` and merge them. `None` if the card has no blobs (doesn't exist).

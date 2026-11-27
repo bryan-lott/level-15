@@ -5,6 +5,7 @@
 //! - `L15_SURREAL`: SurrealDB address (default `127.0.0.1:8000`, see docker-compose.yml)
 //! - `L15_SURREAL_USER` + `L15_SURREAL_PASS` (or `L15_SURREAL_PASS_FILE`): database-level SurrealDB
 //!   user, required for `surreal`; there is no default (see README, `scripts/dev-db.sh`)
+//! - `L15_AUTHOR`: author recorded on every write (default `operator`); clients cannot override it
 //! - `L15_BIND`: listen address, `host:port` (default `127.0.0.1:7415`). Must resolve only to
 //!   loopback addresses: v1 is localhost-only and unauthenticated, so wildcard and
 //!   non-loopback binds are refused at startup.
@@ -39,7 +40,8 @@ async fn main() -> Result<()> {
         .with_context(|| format!("binding {addr}"))?;
     let bind = listener.local_addr()?;
     eprintln!("level-15 API on http://{bind} (store: {})", store.name());
-    axum::serve(listener, l15_api::app(store).await).await?;
+    let author = env("L15_AUTHOR", l15_api::DEFAULT_AUTHOR);
+    axum::serve(listener, l15_api::app_with_author(store, &author).await).await?;
     Ok(())
 }
 

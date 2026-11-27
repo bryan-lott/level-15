@@ -1,15 +1,14 @@
 //! `POST /cards/{id}/updates`: append a raw Loro update.
-use crate::{ApiError, AppState, author, load_card};
+use crate::{ApiError, AppState, load_card};
 use axum::{
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 
 pub async fn handler(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     // Empty body is bad
@@ -28,7 +27,7 @@ pub async fn handler(
     }
 
     // Append to store
-    st.store.append(&id, &author(&headers), &body).await?;
+    st.store.append(&id, &st.author, &body).await?;
 
     // Reindex now so the writer can search its own write immediately. The indexer reloads the
     // card under a per-card lock rather than using `card` above, so concurrent updates (and the

@@ -122,7 +122,7 @@ async fn write_silently(store: &FaultyStore, id: &str, word: &str) {
 
 async fn start() -> (axum::Router, Arc<FaultyStore>) {
     let store = Arc::new(FaultyStore::default());
-    let app = l15_api::app_with(store.clone(), fast()).await;
+    let app = l15_api::app_with(store.clone(), l15_api::DEFAULT_AUTHOR, fast()).await;
     // The startup sweep (one list call on an empty store) is done, so later repairs are
     // attributable to the fault under test.
     until("startup sweep", async || store.list_calls.load(SeqCst) >= 1).await;
@@ -196,7 +196,7 @@ async fn repeated_subscribe_and_list_failures_do_not_stop_recovery() {
     store.subscribe_failures.store(3, SeqCst);
     store.list_failures.store(3, SeqCst);
 
-    let app = l15_api::app_with(store.clone(), fast()).await;
+    let app = l15_api::app_with(store.clone(), l15_api::DEFAULT_AUTHOR, fast()).await;
 
     assert_repaired(&app, "early", "ocelot").await;
     assert!(store.list_calls.load(SeqCst) >= 4, "sweep was retried");

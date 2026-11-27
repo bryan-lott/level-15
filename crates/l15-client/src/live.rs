@@ -1,0 +1,91 @@
+//! `LiveCard`: a local Loro replica of one card, synced through the API.
+use crate::{Client, Error};
+use l15_core::Card;
+use loro::VersionVector;
+
+pub struct LiveCard {
+    client: Client,
+    id: String,
+    card: Card,
+    /// What the server is known to have; `push` exports only ops after this.
+    synced: VersionVector,
+}
+
+impl LiveCard {
+    /// Fetch the snapshot of card `id` and start a replica with a fresh Loro peer id.
+    pub async fn open(client: Client, id: &str) -> Result<Self, Error> {
+        let mut lc = LiveCard {
+            client,
+            id: id.to_string(),
+            // Same peer-id derivation as the server (top bit clear); unique per replica.
+            card: Card::new(uuid::Uuid::new_v4().as_u64_pair().0 >> 1),
+            synced: VersionVector::default(),
+        };
+        lc.pull().await?;
+        Ok(lc)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn title(&self) -> String {
+        self.card.title()
+    }
+
+    pub fn body(&self) -> String {
+        self.card.body()
+    }
+
+    /// Replace the title (local until `push`).
+    pub fn set_title(&mut self, s: &str) {
+        self.card.set_title(s).expect("set_title");
+    }
+
+    /// Insert into the body at `pos` (Unicode chars). Panics if `pos` is past the end.
+    pub fn insert(&mut self, pos: usize, s: &str) {
+        self.card.insert(pos, s).expect("insert position in range");
+    }
+
+    /// Delete `len` chars of the body at `pos`. Panics if the range is out of bounds.
+    pub fn delete(&mut self, pos: usize, len: usize) {
+        self.card.delete(pos, len).expect("delete range in bounds");
+    }
+
+    /// Post the ops made since the last push. Returns false (and sends nothing) if none.
+    pub async fn push(&mut self) -> Result<bool, Error> {
+        let now = self.card.version();
+        let update = self
+            .card
+            .export_since(&self.synced)
+            .map_err(|e| Error::Decode(format!("{e:#}")))?;
+        if now == self.synced {
+            return Ok(false);
+        }
+        self.client.post_update(&self.id, &update).await?;
+        self.synced.merge(&now);
+        Ok(true)
+    }
+
+    /// Fetch the server's snapshot and merge it in; unpushed local edits are kept.
+    pub async fn pull(&mut self) -> Result<(), Error> {
+        let snap = self.client.snapshot(&self.id).await?;
+        let remote = Card::from_updates(0, std::slice::from_ref(&snap))
+            .map_err(|e| Error::Decode(format!("{e:#}")))?;
+        self.card
+            .import(&snap)
+            .map_err(|e| Error::Decode(format!("{e:#}")))?;
+        // The server has at least everything in its snapshot; local unpushed ops stay unsynced.
+        self.synced.merge(&remote.version());
+        Ok(())
+    }
+
+    /// Feed an id from `Client::changes()`: pulls and returns true if it is this card.
+    pub async fn on_change(&mut self, changed: &str) -> Result<bool, Error> {
+        if changed != self.id {
+            return Ok(false);
+        }
+        self.pull().await?;
+        Ok(true)
+    }
+}

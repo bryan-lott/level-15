@@ -1,0 +1,81 @@
+use l15_client::Client;
+use l15_store::{Store, mem::Mem};
+use l15_tui::session::{DEBOUNCE, Session};
+use l15_tui::state::{Cmd, Focus, Op};
+use std::sync::Arc;
+
+async fn serve() -> String {
+    let store: Arc<dyn Store> = Arc::new(Mem::new());
+    let app = l15_api::app(store).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn open_edit_debounced_push_and_remote_edit_keeps_cursor() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello world").await.unwrap();
+    let b = api
+        .create("Beta", &format!("links to [[{a}]]"))
+        .await
+        .unwrap();
+
+    let mut s = Session::new(Client::new(&url));
+    s.app.list.query = "Alpha".into();
+    s.run(Cmd::Search("Alpha".into())).await;
+    assert_eq!(s.app.list.selected_id(), Some(a.as_str()));
+
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(s.app.focus, Focus::Editor);
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+
+    // Typing: local immediately, pushed only when the debounce deadline passes.
+    s.app.editor.as_mut().unwrap().cursor = 11;
+    for c in "!".chars() {
+        let cmds = s.app.handle_key(crossterm::event::KeyEvent::from(
+            crossterm::event::KeyCode::Char(c),
+        ));
+        for cmd in cmds {
+            s.run(cmd).await;
+        }
+    }
+    let deadline = s.push_deadline().expect("push scheduled");
+    assert!(deadline > std::time::Instant::now());
+    assert!(deadline <= std::time::Instant::now() + DEBOUNCE);
+    assert_eq!(api.get(&a).await.unwrap().body, "hello world");
+    s.flush().await;
+    assert!(s.push_deadline().is_none());
+    assert_eq!(api.get(&a).await.unwrap().body, "hello world!");
+
+    // A remote edit before the cursor shifts the cursor with the text.
+    let mut remote = l15_core::Card::from_updates(99, &[api.snapshot(&a).await.unwrap()]).unwrap();
+    let v = remote.version();
+    remote.insert(0, ">>> ").unwrap();
+    api.post_update(&a, &remote.export_since(&v).unwrap())
+        .await
+        .unwrap();
+    s.on_change(&a).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!(ed.body(), ">>> hello world!");
+    assert_eq!(ed.cursor, 16);
+
+    // Unpushed local edits survive an incoming remote edit.
+    s.run(Cmd::Edit(Op::Delete { pos: 15, len: 1 })).await;
+    s.on_change(&a).await;
+    assert_eq!(s.app.editor.as_ref().unwrap().body(), ">>> hello world");
+    s.flush().await;
+    assert_eq!(api.get(&a).await.unwrap().body, ">>> hello world");
+}
+
+#[tokio::test]
+async fn new_card_opens_in_editor_and_appears_in_list() {
+    let url = serve().await;
+    let mut s = Session::new(Client::new(&url));
+    assert!(s.run(Cmd::New).await);
+    assert_eq!(s.app.focus, Focus::Editor);
+    assert_eq!(s.app.list.hits.len(), 1);
+    assert!(!s.run(Cmd::Quit).await);
+}
