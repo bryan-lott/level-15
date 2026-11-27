@@ -1,0 +1,19 @@
+[package]
+name = "l15-mcp"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "MCP server exposing safe, agent-friendly level-15 API tools."
+
+[dependencies]
+rmcp = { version = "2.0.0", default-features = false, features = ["macros", "server", "transport-io"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+schemars = "1"
+tokio.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+l15-api = { path = "../l15-api" }
+l15-store = { path = "../l15-store" }
