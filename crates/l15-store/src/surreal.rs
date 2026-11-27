@@ -121,7 +121,13 @@ impl Store for Surr {
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<String>> {
         let words = crate::mem::words(query);
         if words.is_empty() {
-            return Ok(vec![]);
+            // List-all: same semantics as Mem, ordered by id.
+            let mut r = self
+                .db
+                .query(format!("SELECT card FROM idx ORDER BY card LIMIT {limit}"))
+                .await?;
+            let rows: Vec<CardRow> = r.take(0)?;
+            return Ok(rows.into_iter().map(|c| c.card).collect());
         }
         let mut r = self
             .db

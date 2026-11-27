@@ -106,6 +106,7 @@ impl Store for Mem {
         Ok(g.index
             .iter()
             .filter(|(_, (t, b, _))| {
+                // Empty query: every card (ids come out ordered, the map is a BTreeMap).
                 let have = words(&format!("{t} {b}"));
                 ws.iter().all(|w| have.contains(w))
             })

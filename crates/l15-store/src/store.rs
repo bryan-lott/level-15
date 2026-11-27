@@ -41,6 +41,8 @@ pub trait Store: Send + Sync {
     /// Upsert the card's derived search/backlink entry.
     async fn put_index(&self, card: &str, title: &str, body: &str, links: &[String]) -> Result<()>;
     /// Card ids matching a free-text query (all words must match), best first when ranked.
+    /// An empty/whitespace-only query lists every indexed card, ordered by id (this is how
+    /// clients list all cards); `limit` caps the result either way.
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<String>>;
     /// Cards whose index entry links to `card`.
     async fn backlinks(&self, card: &str) -> Result<Vec<String>>;

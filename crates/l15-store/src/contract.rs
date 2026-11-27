@@ -193,6 +193,32 @@ async fn search_and_links(a: &S, b: &S) -> Result<Value> {
     Ok(json!({"index_to_searchable_ms": lag.as_millis()}))
 }
 
+/// Empty (or whitespace-only) query lists every indexed card, ordered by id, honoring `limit`.
+async fn list_all(a: &S, b: &S) -> Result<Value> {
+    let ids: Vec<String> = (0..3).map(|_| card("ls")).collect();
+    for id in &ids {
+        a.put_index(id, "Listed", "body", &[]).await?;
+    }
+    eventually(Duration::from_secs(60), || async {
+        let all = b.search("", 10_000).await?;
+        Ok(ids.iter().all(|i| all.contains(i)))
+    })
+    .await
+    .context("empty query never listed the indexed cards")?;
+    let all = b.search("", 10_000).await?;
+    let mut sorted = all.clone();
+    sorted.sort();
+    sorted.dedup();
+    ensure!(all == sorted, "list-all not unique and ordered by id");
+    ensure!(b.search("  ", 10_000).await? == all, "whitespace != empty");
+    // limit: a prefix of the full ordering.
+    let two = b.search("", 2).await?;
+    ensure!(two == all[..2.min(all.len())], "limit=2 gave {two:?}");
+    ensure!(b.search("", 1).await? == all[..1], "limit=1 not a prefix");
+    ensure!(b.search("", 0).await?.is_empty(), "limit=0 not empty");
+    Ok(json!({"total": all.len()}))
+}
+
 async fn feed(a: &S, b: &S) -> Result<Value> {
     let mut sub = b.subscribe().await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -318,6 +344,7 @@ pub async fn run(a: S, b: S, c: S) -> Value {
     t!("crdt_concurrent_merge", crdt_merge(&a, &b, &c));
     t!("compact_with_concurrent_write", compact(&a, &b));
     t!("search_and_backlinks", search_and_links(&a, &b));
+    t!("list_all_empty_query", list_all(&a, &b));
     t!("change_feed_and_read_after_notify", feed(&a, &b));
     let p = probes(&a, &b)
         .await
