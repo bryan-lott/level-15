@@ -1,0 +1,12 @@
+# cargo-mutants config (scripts/mutants.sh runs it; CI runs it on each PR's diff).
+# Excluded: test harnesses (mutating the checker, not the checked code) and terminal drawing/
+# process wiring that has no unit-testable behaviour. Everything else must be caught or justified.
+exclude_globs = [
+  "crates/l15-store/src/contract.rs",
+  "crates/l15-store/src/work.rs",
+  "crates/l15-tui/src/ui.rs",
+  "crates/l15-tui/src/main.rs",
+  "crates/l15-mcp/src/main.rs",
+]
+timeout_multiplier = 3.0
+minimum_test_timeout = 60

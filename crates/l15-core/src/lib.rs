@@ -233,6 +233,31 @@ mod tests {
         assert_eq!(c.links(), Vec::<String>::new());
     }
 
+    #[test]
+    fn card_links_reads_the_body() {
+        let mut c = Card::new(1);
+        c.insert(0, "see [[a]] and `[[code]]` then [[b|B]]").unwrap();
+        assert_eq!(c.links(), ["a", "b"]);
+    }
+
+    #[test]
+    fn version_tracks_edits_so_exports_are_incremental() {
+        let mut c = Card::new(1);
+        assert_eq!(c.version(), VersionVector::default());
+        c.insert(0, "abc").unwrap();
+        let v = c.version();
+        assert_ne!(v, VersionVector::default());
+        // Nothing new since `v`: importing that export into an empty card adds no text.
+        let none = Card::from_updates(2, &[c.export_since(&v).unwrap()]).unwrap();
+        assert_eq!(none.body(), "");
+        // Only the ops after `v` are exported, and they need the earlier ones to apply.
+        c.insert(3, "def").unwrap();
+        let tail = c.export_since(&v).unwrap();
+        let full = c.export_since(&VersionVector::default()).unwrap();
+        assert!(tail.len() < full.len());
+        assert_eq!(Card::from_updates(2, &[full]).unwrap().body(), "abcdef");
+    }
+
     fn l(md: &str) -> Vec<String> {
         links(md)
     }
