@@ -16,8 +16,18 @@ pub fn diff(old: &str, new: &str) -> Option<Edit> {
     let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
     let pre = o.iter().zip(&n).take_while(|(a, b)| a == b).count();
     let max_suf = o.len().min(n.len()) - pre;
-    let suf = o.iter().rev().zip(n.iter().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
-    Some(Edit { pos: pre, del: o.len() - pre - suf, ins: n[pre..n.len() - suf].iter().collect() })
+    let suf = o
+        .iter()
+        .rev()
+        .zip(n.iter().rev())
+        .take(max_suf)
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(Edit {
+        pos: pre,
+        del: o.len() - pre - suf,
+        ins: n[pre..n.len() - suf].iter().collect(),
+    })
 }
 
 /// Apply an edit to a card body.
@@ -67,7 +77,11 @@ pub fn char_from_utf16(text: &str, utf16_idx: usize) -> usize {
 pub fn edit_from_utf16(text: &str, pos16: usize, del16: usize, ins: &str) -> Edit {
     let pos = char_from_utf16(text, pos16);
     let end = char_from_utf16(text, pos16 + del16);
-    Edit { pos, del: end - pos, ins: ins.to_string() }
+    Edit {
+        pos,
+        del: end - pos,
+        ins: ins.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -76,7 +90,11 @@ mod tests {
     use l15_core::Card;
 
     fn e(pos: usize, del: usize, ins: &str) -> Edit {
-        Edit { pos, del, ins: ins.into() }
+        Edit {
+            pos,
+            del,
+            ins: ins.into(),
+        }
     }
 
     #[test]

@@ -12,7 +12,9 @@ async fn server() -> String {
 }
 
 async fn axum_serve(l: tokio::net::TcpListener) {
-    axum::serve(l, l15_api::app(Arc::new(Mem::new()))).await.unwrap();
+    axum::serve(l, l15_api::app(Arc::new(Mem::new())))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -21,7 +23,10 @@ async fn create_list_open_edit_push_roundtrip() {
     let id = api.create("Hello", "first").await.unwrap();
     let listed = api.search("").await.unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!((listed[0].id.as_str(), listed[0].title.as_str()), (id.as_str(), "Hello"));
+    assert_eq!(
+        (listed[0].id.as_str(), listed[0].title.as_str()),
+        (id.as_str(), "Hello")
+    );
 
     let mut card = api.open(&id, 42).await.unwrap();
     assert_eq!(card.body(), "first");

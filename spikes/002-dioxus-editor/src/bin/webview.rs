@@ -77,13 +77,18 @@ struct St {
 }
 
 fn peer() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
         & 0xffff_ffff_ffff
 }
 
 fn pct(v: &mut [f64], p: f64) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    v.get(((v.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(0.0)
+    v.get(((v.len() as f64 - 1.0) * p).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
 }
 
 impl St {
@@ -112,7 +117,9 @@ impl St {
 
     /// A local (user) edit: into the CRDT, preview signal, and pushed to the API.
     fn local_edit(mut self, e: Edit, t0: Instant) {
-        let Some(id) = self.cur.read().clone() else { return };
+        let Some(id) = self.cur.read().clone() else {
+            return;
+        };
         let api = self.api.read().clone();
         let (bytes, new) = {
             let mut d = self.doc.write();
@@ -132,7 +139,9 @@ impl St {
     /// A remote change arrived for the open card: merge, update preview, keep the caret stable.
     async fn remote(mut self, id: String) {
         let api = self.api.read().clone();
-        let Ok(bytes) = api.snapshot(&id).await else { return };
+        let Ok(bytes) = api.snapshot(&id).await else {
+            return;
+        };
         let (old, new) = {
             let mut d = self.doc.write();
             let Some(c) = d.as_mut() else { return };
@@ -142,7 +151,9 @@ impl St {
             }
             (old, c.body())
         };
-        let Some(e) = edit::diff(&old, &new) else { return };
+        let Some(e) = edit::diff(&old, &new) else {
+            return;
+        };
         self.body.set(new.clone());
         match *self.mode.read() {
             Mode::Textarea => {
@@ -152,7 +163,9 @@ impl St {
                        const m = await dioxus.recv();
                        ta.value = m.text; ta.setSelectionRange(m.s, m.e);"#,
                 );
-                let Ok((s, en)) = ev.recv::<(usize, usize)>().await else { return };
+                let Ok((s, en)) = ev.recv::<(usize, usize)>().await else {
+                    return;
+                };
                 let mv = |u16i: usize| {
                     let c = edit::shift_cursor(edit::char_from_utf16(&old, u16i), &e);
                     edit::utf16_from_char(&new, c)
@@ -191,12 +204,18 @@ impl St {
         sleep(2000).await;
         let is_ta = *self.mode.read() == Mode::Textarea;
         let mut out = serde_json::Map::new();
-        out.insert("mode".into(), if is_ta { "textarea" } else { "codemirror" }.into());
+        out.insert(
+            "mode".into(),
+            if is_ta { "textarea" } else { "codemirror" }.into(),
+        );
 
         let mut ev = document::eval(
             "await window.l15mermaid(); dioxus.send(!!document.querySelector('#pv pre.mermaid svg'))",
         );
-        out.insert("mermaid_svg".into(), ev.recv::<bool>().await.unwrap_or(false).into());
+        out.insert(
+            "mermaid_svg".into(),
+            ev.recv::<bool>().await.unwrap_or(false).into(),
+        );
 
         // Caret stability: caret at char 20, a peer inserts 7 chars at 0 -> expect 27.
         let set = if is_ta {
@@ -207,7 +226,15 @@ impl St {
         let _ = document::eval(set).recv::<i32>().await;
         let mut remote = api.open(&id, 999).await.expect("peer open");
         let since = remote.version();
-        edit::apply(&mut remote, &Edit { pos: 0, del: 0, ins: "REMOTE ".into() }).unwrap();
+        edit::apply(
+            &mut remote,
+            &Edit {
+                pos: 0,
+                del: 0,
+                ins: "REMOTE ".into(),
+            },
+        )
+        .unwrap();
         let t_remote = Instant::now();
         api.push(&id, &remote, &since).await.unwrap();
         // wait until the preview shows the change
@@ -216,8 +243,11 @@ impl St {
             sleep(10).await;
             tries += 1;
         }
-        sleep(150).await;
-        out.insert("remote_to_state_ms".into(), (t_remote.elapsed().as_secs_f64() * 1e3).into());
+        out.insert(
+            "remote_to_state_ms".into(),
+            (t_remote.elapsed().as_secs_f64() * 1e3).into(),
+        );
+        sleep(150).await; // let the caret fix-up land before reading it
         let get = if is_ta {
             "dioxus.send(document.getElementById('ta').selectionStart)"
         } else {
@@ -233,12 +263,22 @@ impl St {
         let _ = ev.send(if is_ta { "ta" } else { "cm" });
         let mut js: Vec<f64> = ev.recv().await.unwrap_or_default();
         let mut rs = self.samples.read().clone();
-        out.insert("keystroke_to_preview_ms_p50".into(), pct(&mut js, 0.5).into());
-        out.insert("keystroke_to_preview_ms_p95".into(), pct(&mut js, 0.95).into());
+        out.insert(
+            "keystroke_to_preview_ms_p50".into(),
+            pct(&mut js, 0.5).into(),
+        );
+        out.insert(
+            "keystroke_to_preview_ms_p95".into(),
+            pct(&mut js, 0.95).into(),
+        );
         out.insert("rust_handler_ms_p50".into(), pct(&mut rs, 0.5).into());
         out.insert("rust_handler_ms_max".into(), pct(&mut rs, 1.0).into());
+        sleep(500).await; // let the last async pushes land
         let server_body = api.open(&id, 1).await.map(|c| c.body()).unwrap_or_default();
-        out.insert("server_matches_local".into(), (Some(server_body) == self.doc.read().as_ref().map(Card::body)).into());
+        out.insert(
+            "server_matches_local".into(),
+            (Some(server_body) == self.doc.read().as_ref().map(Card::body)).into(),
+        );
         let (own, total) = mem_tree_kb();
         out.insert("pss_kb_self".into(), own.into());
         out.insert("pss_kb_process_tree".into(), total.into());
@@ -253,17 +293,26 @@ fn mem_tree_kb() -> (u64, u64) {
     let me = std::process::id();
     let mut procs: Vec<(u32, u32)> = vec![];
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
-        let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-        let Some(rest) = st.rsplit_once(')').map(|x| x.1) else { continue };
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(rest) = st.rsplit_once(')').map(|x| x.1) else {
+            continue;
+        };
         if let Some(pp) = rest.split_whitespace().nth(1).and_then(|s| s.parse().ok()) {
             procs.push((pid, pp));
         }
     }
     let mut set = vec![me];
     loop {
-        let more: Vec<u32> =
-            procs.iter().filter(|(p, pp)| set.contains(pp) && !set.contains(p)).map(|x| x.0).collect();
+        let more: Vec<u32> = procs
+            .iter()
+            .filter(|(p, pp)| set.contains(pp) && !set.contains(p))
+            .map(|x| x.0)
+            .collect();
         if more.is_empty() {
             break;
         }
@@ -273,7 +322,9 @@ fn mem_tree_kb() -> (u64, u64) {
         std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
             .ok()
             .and_then(|s| {
-                s.lines().find(|l| l.starts_with("Pss:")).and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+                s.lines()
+                    .find(|l| l.starts_with("Pss:"))
+                    .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
             })
             .unwrap_or(0)
     };
@@ -332,6 +383,9 @@ fn App() -> Element {
 
     use_future(move || async move {
         st.refresh_list().await;
+        if let Ok(id) = std::env::var("L15_OPEN") {
+            st.open(id).await;
+        }
         if std::env::var("L15_SELFTEST").is_ok() {
             st.selftest().await;
         }

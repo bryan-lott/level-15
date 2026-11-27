@@ -7,18 +7,18 @@ pub fn render(markdown: &str) -> String {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut in_mermaid = false;
-    let events = Parser::new_ext(markdown, opts).filter_map(|ev| match ev {
+    let events = Parser::new_ext(markdown, opts).map(|ev| match ev {
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(l))) if &*l == "mermaid" => {
             in_mermaid = true;
-            Some(Event::Html("<pre class=\"mermaid\">".into()))
+            Event::Html("<pre class=\"mermaid\">".into())
         }
         Event::End(TagEnd::CodeBlock) if in_mermaid => {
             in_mermaid = false;
-            Some(Event::Html("</pre>\n".into()))
+            Event::Html("</pre>\n".into())
         }
-        Event::Text(t) if in_mermaid => Some(Event::Html(escape(&t).into())),
-        Event::Html(h) | Event::InlineHtml(h) => Some(Event::Text(h)),
-        e => Some(e),
+        Event::Text(t) if in_mermaid => Event::Html(escape(&t).into()),
+        Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
+        e => e,
     });
     let mut out = String::new();
     html::push_html(&mut out, events);
@@ -26,7 +26,9 @@ pub fn render(markdown: &str) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -42,7 +44,10 @@ mod tests {
     #[test]
     fn mermaid_fence_becomes_pre_mermaid() {
         let h = render("```mermaid\ngraph TD; A-->B;\n```\n");
-        assert!(h.contains("<pre class=\"mermaid\">graph TD; A--&gt;B;\n</pre>"), "{h}");
+        assert!(
+            h.contains("<pre class=\"mermaid\">graph TD; A--&gt;B;\n</pre>"),
+            "{h}"
+        );
     }
     #[test]
     fn other_fences_untouched() {
