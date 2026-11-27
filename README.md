@@ -69,3 +69,6 @@ file refuses to start without `SURREAL_ROOT_PASS`; the root secret stays in the 
 and the script, never in the app. Changing the root password after the data volume exists
 has no effect, so delete the volume (or the DB) to reset. Set `L15_DEV_PORT` /
 `COMPOSE_PROJECT_NAME` to run a second instance.
+
+### TUI keys (`l15-tui`)
+`/` search · `Enter` open · `Esc` back (flushes pending edits) · `Ctrl-N` new card (starts in title entry) · `Ctrl-T` edit the open card's title (`Enter` returns to the body, `Esc` returns to the list; an empty title becomes `Untitled`) · `Ctrl-Q` quit.

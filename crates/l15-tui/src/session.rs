@@ -1,5 +1,5 @@
 //! Glue between `App` state and the API: performs `Cmd`s, debounces pushes, merges remote edits.
-use crate::state::{App, Cmd, Editor, Op};
+use crate::state::{App, Cmd, Editor, Focus, Op};
 use l15_client::{Change, Client, LiveCard};
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,7 @@ impl Session {
             Cmd::New => match self.client.create("Untitled", "").await {
                 Ok(id) => {
                     self.open(&id).await;
+                    self.app.begin_title(true);
                     self.refresh_list().await;
                 }
                 Err(e) => self.app.status = format!("create failed: {e}"),
@@ -93,6 +94,12 @@ impl Session {
                         Op::Insert { pos, text } => live.insert(pos, &text),
                         Op::Delete { pos, len } => live.delete(pos, len),
                     }
+                    self.push_at = Some(Instant::now() + DEBOUNCE);
+                }
+            }
+            Cmd::SetTitle(t) => {
+                if let Some(live) = self.live.as_mut() {
+                    live.set_title(&t);
                     self.push_at = Some(Instant::now() + DEBOUNCE);
                 }
             }
@@ -119,9 +126,13 @@ impl Session {
         if let Some(live) = self.live.as_mut() {
             match live.apply(change).await {
                 Ok(true) => {
-                    let body = live.body();
+                    let (body, title) = (live.body(), live.title());
+                    let titling = self.app.focus == Focus::Title;
                     if let Some(ed) = self.app.editor.as_mut() {
                         ed.remote_update(&body);
+                        if !titling {
+                            ed.remote_title(&title);
+                        }
                     }
                 }
                 Ok(false) => {}
