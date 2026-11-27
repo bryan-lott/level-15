@@ -1,5 +1,5 @@
 //! `POST /cards` `{title, body}` -> 201 `{id}`. The reference handler: other routes follow its style.
-use crate::{ApiError, AppState, author, reindex};
+use crate::{ApiError, AppState, author};
 use axum::{
     Json,
     extract::State,
@@ -32,7 +32,7 @@ pub async fn handler(
     st.store
         .append(&id, &author(&headers), &card.export_since(&start)?)
         .await?;
-    reindex(st.store.as_ref(), &id, &card).await?;
+    st.indexer.reindex(st.store.as_ref(), &id).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 

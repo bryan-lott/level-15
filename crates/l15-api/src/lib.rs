@@ -21,11 +21,48 @@ use axum::{
 use futures::{FutureExt, StreamExt, stream::BoxStream};
 use l15_core::Card;
 use l15_store::Store;
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn Store>,
+    pub indexer: Indexer,
+}
+
+/// Serializes reindexing per card. Every reindex (inline after a write, or from the worker)
+/// runs under the card's lock and *reloads* the card's blobs inside it, so whichever reindex
+/// commits last has seen every blob appended before it took the lock. A request-local snapshot
+/// is never indexed, so a slow stale writer can't overwrite a fresher index entry.
+#[derive(Clone, Default)]
+pub struct Indexer {
+    locks: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl Indexer {
+    /// Reload `id` from the store and rewrite its index entry. No-op if the card has no blobs.
+    pub async fn reindex(&self, store: &dyn Store, id: &str) -> Result<(), ApiError> {
+        let lock = self
+            .locks
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_default()
+            .clone();
+        let result = {
+            let _guard = lock.lock().await;
+            reindex_id(store, id).await
+        };
+        // Drop the map entry once nobody else holds or waits on it (map + `lock` = 2 refs).
+        let mut map = self.locks.lock().unwrap();
+        if Arc::strong_count(&lock) == 2 {
+            map.remove(id);
+        }
+        result
+    }
 }
 
 /// Build the router and start this instance's reindex worker (see [`reindex_worker`]).
@@ -39,7 +76,8 @@ pub async fn app(store: Arc<dyn Store>) -> Router {
             None
         }
     };
-    tokio::spawn(reindex_worker(store.clone(), feed));
+    let indexer = Indexer::default();
+    tokio::spawn(reindex_worker(store.clone(), indexer.clone(), feed));
     Router::new()
         .route("/cards", post(routes::create_card::handler))
         .route("/cards/{id}", get(routes::get_card::handler))
@@ -48,7 +86,7 @@ pub async fn app(store: Arc<dyn Store>) -> Router {
         .route("/cards/{id}/backlinks", get(routes::backlinks::handler))
         .route("/search", get(routes::search::handler))
         .route("/changes", get(routes::changes::handler))
-        .with_state(AppState { store })
+        .with_state(AppState { store, indexer })
 }
 
 /// Background task: for every card id on the change feed, reload the card and reindex it.
@@ -59,6 +97,7 @@ pub async fn app(store: Arc<dyn Store>) -> Router {
 /// feed that ends is resubscribed after a pause.
 async fn reindex_worker(
     store: Arc<dyn Store>,
+    indexer: Indexer,
     mut feed: Option<BoxStream<'static, anyhow::Result<String>>>,
 ) {
     loop {
@@ -87,7 +126,7 @@ async fn reindex_worker(
                 item = stream.next().now_or_never().flatten();
             }
             for id in pending {
-                if let Err(e) = reindex_id(store.as_ref(), &id).await {
+                if let Err(e) = indexer.reindex(store.as_ref(), &id).await {
                     eprintln!("reindex: card {id}: {e:?}");
                 }
             }
@@ -124,7 +163,7 @@ pub async fn load_card(store: &dyn Store, id: &str) -> Result<Option<Card>, ApiE
 }
 
 /// Rewrite the card's search/backlink entry from its merged state.
-pub async fn reindex(store: &dyn Store, id: &str, card: &Card) -> Result<(), ApiError> {
+async fn reindex(store: &dyn Store, id: &str, card: &Card) -> Result<(), ApiError> {
     store
         .put_index(id, &card.title(), &card.body(), &card.links())
         .await?;

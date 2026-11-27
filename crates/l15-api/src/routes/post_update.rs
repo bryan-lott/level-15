@@ -1,5 +1,5 @@
 //! `POST /cards/{id}/updates`: append a raw Loro update.
-use crate::{ApiError, AppState, author, load_card, reindex};
+use crate::{ApiError, AppState, author, load_card};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -30,10 +30,10 @@ pub async fn handler(
     // Append to store
     st.store.append(&id, &author(&headers), &body).await?;
 
-    // Reindex now so the writer can search its own write immediately. Concurrent updates may
-    // do this out of order; the feed-driven worker (`reindex_worker`) then reindexes the final
-    // state, so a stale entry is only transient.
-    reindex(st.store.as_ref(), &id, &card).await?;
+    // Reindex now so the writer can search its own write immediately. The indexer reloads the
+    // card under a per-card lock rather than using `card` above, so concurrent updates (and the
+    // feed-driven worker) can't commit a stale index entry over a fresher one.
+    st.indexer.reindex(st.store.as_ref(), &id).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
