@@ -17,6 +17,8 @@ pub enum Cmd {
     Open(String),
     New,
     Edit(Op),
+    /// The title buffer changed: replace the open card's title (pushed debounced).
+    SetTitle(String),
     /// Leaving the editor: push pending edits now.
     Flush,
     Quit,
@@ -27,6 +29,8 @@ pub enum Focus {
     List,
     Search,
     Editor,
+    /// Single-line title edit of the open card (Ctrl-T, or right after Ctrl-N).
+    Title,
 }
 
 /// Where `cursor` (a char index into `old`) lands after `old` became `new` through a remote
@@ -184,6 +188,10 @@ impl Editor {
         let next_end = self.line_end(next_start);
         self.cursor = next_start + col.min(next_end - next_start);
     }
+    /// Adopt a title changed elsewhere.
+    pub fn remote_title(&mut self, title: &str) {
+        self.title = title.into();
+    }
     /// Adopt the body after a remote edit was merged, keeping the cursor on its logical spot.
     pub fn remote_update(&mut self, new_body: &str) {
         let new: Vec<char> = new_body.chars().collect();
@@ -215,6 +223,17 @@ impl Default for App {
 }
 
 impl App {
+    /// Start editing the open card's title. `fresh` (a just-created card) clears the placeholder
+    /// so typing replaces it; leaving with nothing typed restores `Untitled`.
+    pub fn begin_title(&mut self, fresh: bool) {
+        if let Some(ed) = self.editor.as_mut() {
+            if fresh {
+                ed.title.clear();
+            }
+            self.focus = Focus::Title;
+        }
+    }
+
     pub fn open(&mut self, editor: Editor) {
         self.editor = Some(editor);
         self.backlinks.clear();
@@ -227,6 +246,14 @@ impl App {
             match key.code {
                 KeyCode::Char('q') => return vec![Cmd::Quit],
                 KeyCode::Char('n') => return vec![Cmd::New],
+                KeyCode::Char('t') if self.editor.is_some() => {
+                    // Toggle: leaving the title keeps the empty-title fallback.
+                    if self.focus == Focus::Title {
+                        return self.leave_title();
+                    }
+                    self.begin_title(false);
+                    return vec![];
+                }
                 _ => {}
             }
         }
@@ -234,6 +261,47 @@ impl App {
             Focus::List => self.list_key(key),
             Focus::Search => self.search_key(key),
             Focus::Editor => self.editor_key(key),
+            Focus::Title => self.title_key(key),
+        }
+    }
+
+    /// Back to the body. An empty title falls back to `Untitled`.
+    fn leave_title(&mut self) -> Vec<Cmd> {
+        self.focus = Focus::Editor;
+        match self.editor.as_mut() {
+            Some(ed) if ed.title.trim().is_empty() => {
+                ed.title = "Untitled".into();
+                vec![Cmd::SetTitle(ed.title.clone())]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn title_key(&mut self, key: KeyEvent) -> Vec<Cmd> {
+        if key.code == KeyCode::Esc {
+            let mut cmds = self.leave_title();
+            self.focus = Focus::List;
+            cmds.push(Cmd::Flush);
+            return cmds;
+        }
+        let Some(ed) = self.editor.as_mut() else {
+            self.focus = Focus::List;
+            return vec![];
+        };
+        match key.code {
+            KeyCode::Enter => self.leave_title(),
+            KeyCode::Backspace => {
+                if ed.title.pop().is_some() {
+                    vec![Cmd::SetTitle(ed.title.clone())]
+                } else {
+                    vec![]
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                ed.title.push(c);
+                vec![Cmd::SetTitle(ed.title.clone())]
+            }
+            _ => vec![],
         }
     }
 
@@ -341,6 +409,45 @@ mod tests {
     }
     fn chars(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    #[test]
+    fn title_edit_keys() {
+        let mut app = App::default();
+        app.open(Editor::new("a", "Old", "body"));
+        app.editor.as_mut().unwrap().cursor = 2;
+        assert!(app.handle_key(ctrl('t')).is_empty());
+        assert_eq!(app.focus, Focus::Title);
+        assert_eq!(
+            app.handle_key(k(KeyCode::Char('!'))),
+            vec![Cmd::SetTitle("Old!".into())]
+        );
+        assert_eq!(
+            app.handle_key(k(KeyCode::Backspace)),
+            vec![Cmd::SetTitle("Old".into())]
+        );
+        // Enter returns to the body; body and cursor untouched.
+        assert!(app.handle_key(k(KeyCode::Enter)).is_empty());
+        assert_eq!(app.focus, Focus::Editor);
+        let ed = app.editor.as_ref().unwrap();
+        assert_eq!((ed.body().as_str(), ed.cursor), ("body", 2));
+        // Ctrl-T without an open card does nothing.
+        let mut empty = App::default();
+        assert!(empty.handle_key(ctrl('t')).is_empty());
+        assert_eq!(empty.focus, Focus::List);
+    }
+
+    #[test]
+    fn fresh_title_clears_placeholder_and_empty_falls_back() {
+        let mut app = App::default();
+        app.open(Editor::new("a", "Untitled", ""));
+        app.begin_title(true);
+        assert_eq!(app.editor.as_ref().unwrap().title, "");
+        assert_eq!(
+            app.handle_key(k(KeyCode::Esc)),
+            vec![Cmd::SetTitle("Untitled".into()), Cmd::Flush]
+        );
+        assert_eq!(app.focus, Focus::List);
     }
 
     #[test]

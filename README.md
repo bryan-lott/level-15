@@ -44,3 +44,6 @@ pip3 install -r requirements.txt
 docker-compose build
 docker-compose up
 ```
+
+### TUI keys (`l15-tui`)
+`/` search · `Enter` open · `Esc` back (flushes pending edits) · `Ctrl-N` new card (starts in title entry) · `Ctrl-T` edit the open card's title (`Enter` returns to the body, `Esc` returns to the list; an empty title becomes `Untitled`) · `Ctrl-Q` quit.

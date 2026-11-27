@@ -75,7 +75,80 @@ async fn new_card_opens_in_editor_and_appears_in_list() {
     let url = serve().await;
     let mut s = Session::new(Client::new(&url));
     assert!(s.run(Cmd::New).await);
-    assert_eq!(s.app.focus, Focus::Editor);
+    assert_eq!(s.app.focus, Focus::Title);
     assert_eq!(s.app.list.hits.len(), 1);
     assert!(!s.run(Cmd::Quit).await);
+}
+
+fn key(c: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
+    crossterm::event::KeyEvent::from(c)
+}
+
+async fn press(s: &mut Session, k: crossterm::event::KeyEvent) {
+    for cmd in s.app.handle_key(k) {
+        s.run(cmd).await;
+    }
+}
+
+async fn type_text(s: &mut Session, text: &str) {
+    for c in text.chars() {
+        press(s, key(crossterm::event::KeyCode::Char(c))).await;
+    }
+}
+
+#[tokio::test]
+async fn new_card_gets_typed_title_and_existing_title_is_edited() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let url = serve().await;
+    let api = Client::new(&url);
+    let mut s = Session::new(Client::new(&url));
+
+    // Ctrl-N lands in title editing; typing sets a non-default title.
+    s.run(Cmd::New).await;
+    assert_eq!(s.app.focus, Focus::Title);
+    type_text(&mut s, "Shopping").await;
+    assert!(s.push_deadline().is_some());
+    s.flush().await;
+    let id = s.app.list.selected_id().unwrap().to_string();
+    assert_eq!(api.get(&id).await.unwrap().title, "Shopping");
+
+    // Enter -> body; body typing still works.
+    press(&mut s, key(KeyCode::Enter)).await;
+    type_text(&mut s, "milk").await;
+    s.flush().await;
+    let got = api.get(&id).await.unwrap();
+    assert_eq!(
+        (got.title.as_str(), got.body.as_str()),
+        ("Shopping", "milk")
+    );
+
+    // Edit the existing title with Ctrl-T: backspace 3, append.
+    press(
+        &mut s,
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+    )
+    .await;
+    assert_eq!(s.app.focus, Focus::Title);
+    for _ in 0..3 {
+        press(&mut s, key(KeyCode::Backspace)).await;
+    }
+    type_text(&mut s, "list").await;
+    s.flush().await;
+    let got = api.get(&id).await.unwrap();
+    assert_eq!(
+        (got.title.as_str(), got.body.as_str()),
+        ("Shopplist", "milk")
+    );
+    assert_eq!(s.app.editor.as_ref().unwrap().cursor, 4);
+
+    // A title changed elsewhere shows up in the editor.
+    let mut remote = l15_core::Card::from_updates(99, &[api.snapshot(&id).await.unwrap()]).unwrap();
+    let v = remote.version();
+    remote.set_title("Remote").unwrap();
+    api.post_update(&id, &remote.export_since(&v).unwrap())
+        .await
+        .unwrap();
+    press(&mut s, key(KeyCode::Enter)).await;
+    s.on_change(&id).await;
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Remote");
 }

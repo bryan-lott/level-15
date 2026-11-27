@@ -60,10 +60,16 @@ pub fn draw(f: &mut Frame, app: &App) {
     match &app.editor {
         Some(ed) => {
             let area = right[0];
+            let titling = app.focus == Focus::Title;
+            let title = if titling {
+                format!("{}_ (Enter: done)", ed.title)
+            } else {
+                format!("{} (Ctrl-T edit title)", ed.title)
+            };
             let block = Block::default()
                 .borders(Borders::ALL)
-                .title(ed.title.as_str())
-                .border_style(focus_style(editing));
+                .title(title)
+                .border_style(focus_style(editing || titling));
             let inner = block.inner(area);
             let (line, col) = ed.line_col();
             // Scroll so the cursor line stays visible.
@@ -103,7 +109,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         right[1],
     );
 
-    let help = "/ search  Enter open  Esc back  Ctrl-N new  Ctrl-Q quit";
+    let help = "/ search  Enter open  Esc back  Ctrl-N new  Ctrl-T title  Ctrl-Q quit";
     let text = if app.status.is_empty() {
         help.to_string()
     } else {
