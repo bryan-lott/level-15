@@ -36,7 +36,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let api = parse_args(std::env::args().skip(1))?;
-    let client = Client::new(&api).with_author("l15-tui");
+    let client = Client::new(&api);
     let mut session = Session::new(client.clone());
     session.refresh_list().await;
 
