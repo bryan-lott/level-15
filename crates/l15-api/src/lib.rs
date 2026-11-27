@@ -32,6 +32,32 @@ pub struct AppState {
 /// Must be called inside a Tokio runtime. Subscribes to the change feed before returning, so
 /// any write made after `app` returns is seen by the worker.
 pub async fn app(store: Arc<dyn Store>) -> Router {
+    app_with(store, Recovery::default()).await
+}
+
+/// Timing and size limits for the reindex worker's recovery sweeps.
+#[derive(Clone, Debug)]
+pub struct Recovery {
+    /// First pause after a failed subscribe/sweep, and after the feed ends.
+    pub retry_delay: Duration,
+    /// Failures double the pause up to this cap; it never grows past it.
+    pub max_retry_delay: Duration,
+    /// Card ids fetched per `list_cards` call during a sweep.
+    pub page_size: usize,
+}
+
+impl Default for Recovery {
+    fn default() -> Self {
+        Recovery {
+            retry_delay: Duration::from_secs(1),
+            max_retry_delay: Duration::from_secs(30),
+            page_size: 256,
+        }
+    }
+}
+
+/// Like [`app`], with explicit recovery limits.
+pub async fn app_with(store: Arc<dyn Store>, recovery: Recovery) -> Router {
     let feed = match store.subscribe().await {
         Ok(f) => Some(f),
         Err(e) => {
@@ -39,7 +65,7 @@ pub async fn app(store: Arc<dyn Store>) -> Router {
             None
         }
     };
-    tokio::spawn(reindex_worker(store.clone(), feed));
+    tokio::spawn(reindex_worker(store.clone(), feed, recovery));
     Router::new()
         .route("/cards", post(routes::create_card::handler))
         .route("/cards/{id}", get(routes::get_card::handler))
@@ -55,12 +81,22 @@ pub async fn app(store: Arc<dyn Store>) -> Router {
 ///
 /// Events arrive after their blob was appended and are handled one at a time, so the last
 /// reindex of a card always sees all of its blobs, whichever instance wrote them. Ids already
-/// queued are coalesced. Feed errors (e.g. lag) and reindex failures are logged and skipped; a
-/// feed that ends is resubscribed after a pause.
+/// queued are coalesced.
+///
+/// The feed can silently miss events: a lagging subscriber is told it dropped some, a dropped
+/// connection loses everything in between, and a restart loses everything while down. So the
+/// worker also *sweeps*: it pages through `Store::list_cards` and reindexes every card. A sweep
+/// runs at startup, after every feed error, and after every resubscribe (always subscribing
+/// first, so a write during the sweep is still seen on the feed). A sweep that fails in any part
+/// stays pending and is retried, with exponentially growing pauses capped at
+/// `max_retry_delay`; failures are logged and never end the worker.
 async fn reindex_worker(
     store: Arc<dyn Store>,
     mut feed: Option<BoxStream<'static, anyhow::Result<String>>>,
+    cfg: Recovery,
 ) {
+    let mut sweep_pending = true;
+    let mut delay = cfg.retry_delay;
     loop {
         let mut stream = match feed.take() {
             Some(f) => f,
@@ -68,12 +104,31 @@ async fn reindex_worker(
                 Ok(f) => f,
                 Err(e) => {
                     eprintln!("reindex: subscribe failed: {e:#}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(delay).await;
+                    delay = backoff(delay, &cfg);
                     continue;
                 }
             },
         };
-        while let Some(first) = stream.next().await {
+        loop {
+            if sweep_pending {
+                if sweep(store.as_ref(), cfg.page_size).await {
+                    sweep_pending = false;
+                    delay = cfg.retry_delay;
+                } else {
+                    delay = backoff(delay, &cfg);
+                }
+            }
+            let first = if sweep_pending {
+                // Wait for the retry time, but keep serving events meanwhile.
+                match tokio::time::timeout(delay, stream.next()).await {
+                    Ok(ev) => ev,
+                    Err(_) => continue,
+                }
+            } else {
+                stream.next().await
+            };
+            let Some(first) = first else { break };
             // Collect this event plus everything already queued, dropping duplicate ids.
             let mut pending = BTreeSet::new();
             let mut item = Some(first);
@@ -82,18 +137,61 @@ async fn reindex_worker(
                     Ok(id) => {
                         pending.insert(id);
                     }
-                    Err(e) => eprintln!("reindex: change feed error: {e:#}"),
+                    Err(e) => {
+                        eprintln!("reindex: change feed error, sweep scheduled: {e:#}");
+                        sweep_pending = true;
+                    }
                 }
                 item = stream.next().now_or_never().flatten();
             }
             for id in pending {
                 if let Err(e) = reindex_id(store.as_ref(), &id).await {
                     eprintln!("reindex: card {id}: {e:?}");
+                    sweep_pending = true;
                 }
             }
         }
         eprintln!("reindex: change feed ended, resubscribing");
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        sweep_pending = true;
+        tokio::time::sleep(cfg.retry_delay).await;
+    }
+}
+
+fn backoff(d: Duration, cfg: &Recovery) -> Duration {
+    (d * 2).min(cfg.max_retry_delay)
+}
+
+/// Reindex every card, `page_size` ids at a time. Returns whether everything succeeded.
+async fn sweep(store: &dyn Store, page_size: usize) -> bool {
+    let page_size = page_size.max(1);
+    let mut ok = true;
+    let mut after: Option<String> = None;
+    loop {
+        let page = match store.list_cards(after.as_deref(), page_size).await {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("reindex: sweep list failed: {e:#}");
+                return false;
+            }
+        };
+        let Some(last) = page.last().cloned() else {
+            return ok;
+        };
+        // A store that doesn't advance would loop forever.
+        if after.as_deref().is_some_and(|a| last.as_str() <= a) {
+            eprintln!("reindex: sweep: list_cards did not advance past {last}");
+            return false;
+        }
+        for id in &page {
+            if let Err(e) = reindex_id(store, id).await {
+                eprintln!("reindex: sweep: card {id}: {e:?}");
+                ok = false;
+            }
+        }
+        if page.len() < page_size {
+            return ok;
+        }
+        after = Some(last);
     }
 }
 

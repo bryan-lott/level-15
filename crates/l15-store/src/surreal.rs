@@ -142,6 +142,17 @@ impl Store for Surr {
         let rows: Vec<CardRow> = r.take(0)?;
         Ok(rows.into_iter().map(|c| c.card).collect())
     }
+    async fn list_cards(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>> {
+        let mut r = self
+            .db
+            .query(format!(
+                "SELECT card FROM blob WHERE card > $after GROUP BY card ORDER BY card LIMIT {limit}"
+            ))
+            .bind(("after", after.unwrap_or("").to_string()))
+            .await?;
+        let rows: Vec<CardRow> = r.take(0)?;
+        Ok(rows.into_iter().map(|c| c.card).collect())
+    }
     async fn subscribe(&self) -> Result<BoxStream<'static, Result<String>>> {
         let stream = self
             .db
