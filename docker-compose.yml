@@ -1,9 +1,17 @@
 # Local SurrealDB, pinned per docs/decisions/0001. sync=every is set explicitly, never defaulted.
+# DEV ONLY. Run via scripts/dev-db.sh, which generates random secrets into .env.dev (gitignored)
+# and provisions a database-scoped app user. There is no baked-in credential: compose refuses
+# to start unless SURREAL_ROOT_PASS is supplied.
 services:
   surreal:
     image: surrealdb/surrealdb:v4.0.1
-    command: start --user root --pass pw --bind 0.0.0.0:8000 "surrealkv:/data/db?sync=every"
-    ports: ["127.0.0.1:8000:8000"]
-    volumes: [surreal-data:/data]
+    command: start --bind 0.0.0.0:8000 "surrealkv:/data/db?sync=every"
+    environment:
+      SURREAL_USER: root
+      SURREAL_PASS: "${SURREAL_ROOT_PASS:?run scripts/dev-db.sh or set SURREAL_ROOT_PASS}"
+    ports:
+      - "127.0.0.1:${L15_DEV_PORT:-8000}:8000"
+    volumes:
+      - "surreal-data:/data"
 volumes:
   surreal-data:

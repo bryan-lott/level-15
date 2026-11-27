@@ -38,9 +38,34 @@ source bin/activate.fish
 pip3 install -r requirements.txt
 ```
 
-### Docker
+### SurrealDB credentials (Rust API)
+
+The API never has a built-in database credential and never connects as the SurrealDB root
+user. With `L15_STORE=surreal` (the default) it requires a database-level user (role `EDITOR`,
+scoped to namespace/database `l15`), supplied through the environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `L15_SURREAL` | server address, default `127.0.0.1:8000` |
+| `L15_SURREAL_USER` | database user name (required) |
+| `L15_SURREAL_PASS` or `L15_SURREAL_PASS_FILE` | password, or path to a file holding it (required; set exactly one) |
+
+A missing variable stops startup with an error naming it. Passwords are never printed.
+For deployments, create the user yourself with root credentials of your own, e.g.
+`DEFINE USER l15_app ON DATABASE PASSWORD '...' ROLES EDITOR;` in ns `l15` / db `l15`,
+and deliver the password via `L15_SURREAL_PASS_FILE` (a mounted secret).
+
+**Local development only:**
 
 ```bash
-docker-compose build
-docker-compose up
+scripts/dev-db.sh                        # starts docker-compose SurrealDB, creates .env.dev
+set -a; . ./.env.dev; set +a             # exports L15_SURREAL, L15_SURREAL_USER, L15_SURREAL_PASS
+cargo run -p l15-api
+cargo test -p l15-store                  # runs the SurrealDB contract suite too
 ```
+
+`.env.dev` holds random secrets (mode 600, gitignored), generated on first run. The compose
+file refuses to start without `SURREAL_ROOT_PASS`; the root secret stays in the container
+and the script, never in the app. Changing the root password after the data volume exists
+has no effect, so delete the volume (or the DB) to reset. Set `L15_DEV_PORT` /
+`COMPOSE_PROJECT_NAME` to run a second instance.

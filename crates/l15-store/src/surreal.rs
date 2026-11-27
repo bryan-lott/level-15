@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use futures::stream::{BoxStream, StreamExt};
 use surrealdb::Surreal;
 use surrealdb::engine::remote::ws::{Client, Ws};
-use surrealdb::opt::auth::Root;
+use surrealdb::opt::auth::Database;
 use surrealdb::types::{Bytes, SurrealValue};
 
 pub struct Surr {
@@ -36,14 +36,79 @@ DEFINE INDEX IF NOT EXISTS idx_ft ON idx FIELDS text FULLTEXT ANALYZER en BM25;
 DEFINE INDEX IF NOT EXISTS idx_links ON idx FIELDS links;
 ";
 
+/// Credentials of a SurrealDB *database-level* user (never the root account). Supplied through
+/// configuration only; there is deliberately no default. `Debug` redacts the password.
+pub struct Credentials {
+    username: String,
+    password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Credentials {
+    pub fn new(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Credentials {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    /// Reads `L15_SURREAL_USER` plus `L15_SURREAL_PASS` or `L15_SURREAL_PASS_FILE`.
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Like [`from_env`](Self::from_env) with an injectable lookup. Errors name the missing
+    /// variable, never a value.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let non_empty = |k: &str| get(k).filter(|v| !v.is_empty());
+        let username = non_empty("L15_SURREAL_USER").ok_or_else(|| {
+            anyhow::anyhow!("L15_SURREAL_USER is not set (SurrealDB database user; see README)")
+        })?;
+        let password = match (
+            non_empty("L15_SURREAL_PASS"),
+            non_empty("L15_SURREAL_PASS_FILE"),
+        ) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!("set only one of L15_SURREAL_PASS and L15_SURREAL_PASS_FILE")
+            }
+            (Some(p), None) => p,
+            (None, Some(path)) => std::fs::read_to_string(&path)
+                .map_err(|e| {
+                    anyhow::anyhow!("reading L15_SURREAL_PASS_FILE {path:?}: {}", e.kind())
+                })?
+                .trim_end_matches(['\n', '\r'])
+                .to_string(),
+            (None, None) => anyhow::bail!(
+                "no SurrealDB password: set L15_SURREAL_PASS or L15_SURREAL_PASS_FILE (see README)"
+            ),
+        };
+        if password.is_empty() {
+            anyhow::bail!("SurrealDB password file is empty");
+        }
+        Ok(Credentials { username, password })
+    }
+}
+
 impl Surr {
-    pub async fn connect(addr: &str) -> Result<Self> {
+    /// Connects and signs in as a database user scoped to namespace/database `l15`.
+    pub async fn connect(addr: &str, creds: &Credentials) -> Result<Self> {
         let db = Surreal::new::<Ws>(addr).await?;
-        db.signin(Root {
-            username: "root".into(),
-            password: "pw".into(),
+        db.signin(Database {
+            namespace: "l15".into(),
+            database: "l15".into(),
+            username: creds.username.clone(),
+            password: creds.password.clone(),
         })
-        .await?;
+        .await
+        .map_err(|_| anyhow::anyhow!("SurrealDB sign-in failed for user {:?}", creds.username))?;
         db.use_ns("l15").use_db("l15").await?;
         db.query(SCHEMA).await?.check()?;
         Ok(Surr { db })
@@ -172,5 +237,70 @@ impl Store for Surr {
                 },
             )
             .boxed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn look(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn missing_user_fails_naming_variable() {
+        let e = Credentials::from_lookup(look(&[("L15_SURREAL_PASS", "s3cret")])).unwrap_err();
+        assert!(e.to_string().contains("L15_SURREAL_USER"));
+        assert!(!e.to_string().contains("s3cret"));
+    }
+
+    #[test]
+    fn missing_password_fails() {
+        let e = Credentials::from_lookup(look(&[("L15_SURREAL_USER", "app")])).unwrap_err();
+        assert!(e.to_string().contains("L15_SURREAL_PASS"));
+    }
+
+    #[test]
+    fn empty_values_count_as_missing() {
+        let r = Credentials::from_lookup(look(&[
+            ("L15_SURREAL_USER", "app"),
+            ("L15_SURREAL_PASS", ""),
+        ]));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn both_pass_sources_rejected() {
+        let r = Credentials::from_lookup(look(&[
+            ("L15_SURREAL_USER", "app"),
+            ("L15_SURREAL_PASS", "a"),
+            ("L15_SURREAL_PASS_FILE", "/x"),
+        ]));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn password_file_is_read_and_trimmed() {
+        let p = std::env::temp_dir().join(format!("l15-pw-{}", std::process::id()));
+        std::fs::write(&p, "filepw\n").unwrap();
+        let c = Credentials::from_lookup(look(&[
+            ("L15_SURREAL_USER", "app"),
+            ("L15_SURREAL_PASS_FILE", p.to_str().unwrap()),
+        ]))
+        .unwrap();
+        std::fs::remove_file(&p).ok();
+        assert_eq!(c.password, "filepw");
+    }
+
+    #[test]
+    fn debug_redacts_password() {
+        let c = Credentials::new("app", "hunter2");
+        assert!(!format!("{c:?}").contains("hunter2"));
     }
 }

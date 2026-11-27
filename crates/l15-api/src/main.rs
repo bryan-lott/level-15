@@ -9,7 +9,11 @@
 //!   loopback addresses: v1 is localhost-only and unauthenticated, so wildcard and
 //!   non-loopback binds are refused at startup.
 use anyhow::{Context, Result, bail};
-use l15_store::{Store, mem::Mem, surreal::{Credentials, Surr}};
+use l15_store::{
+    Store,
+    mem::Mem,
+    surreal::{Credentials, Surr},
+};
 use std::sync::Arc;
 
 #[tokio::main]

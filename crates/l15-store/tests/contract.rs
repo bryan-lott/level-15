@@ -1,6 +1,10 @@
 //! Every adapter must pass the contract. SurrealDB runs only when L15_SURREAL is set
-//! (e.g. L15_SURREAL=127.0.0.1:8000 with `docker compose up surreal`).
-use l15_store::{Store, contract, mem::Mem, surreal::Surr};
+//! (plus L15_SURREAL_USER and L15_SURREAL_PASS; `scripts/dev-db.sh` sets these up).
+use l15_store::{
+    Store, contract,
+    mem::Mem,
+    surreal::{Credentials, Surr},
+};
 use std::sync::Arc;
 
 fn check(v: serde_json::Value) {
@@ -19,6 +23,7 @@ async fn surreal_passes_contract() {
         eprintln!("skipped: L15_SURREAL unset");
         return;
     };
-    let s = || async { Arc::new(Surr::connect(&addr).await.unwrap()) as Arc<dyn Store> };
+    let creds = Credentials::from_env().expect("L15_SURREAL_USER and L15_SURREAL_PASS(_FILE)");
+    let s = || async { Arc::new(Surr::connect(&addr, &creds).await.unwrap()) as Arc<dyn Store> };
     check(contract::run(s().await, s().await, s().await).await);
 }
