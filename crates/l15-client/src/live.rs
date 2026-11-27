@@ -70,8 +70,8 @@ impl LiveCard {
     /// Fetch the server's snapshot and merge it in; unpushed local edits are kept.
     pub async fn pull(&mut self) -> Result<(), Error> {
         let snap = self.client.snapshot(&self.id).await?;
-        let remote =
-            Card::from_updates(0, &[snap.clone()]).map_err(|e| Error::Decode(format!("{e:#}")))?;
+        let remote = Card::from_updates(0, std::slice::from_ref(&snap))
+            .map_err(|e| Error::Decode(format!("{e:#}")))?;
         self.card
             .import(&snap)
             .map_err(|e| Error::Decode(format!("{e:#}")))?;

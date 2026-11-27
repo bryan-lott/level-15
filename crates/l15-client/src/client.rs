@@ -218,8 +218,7 @@ fn take_event(buf: &mut Vec<u8>) -> Option<SseEvent> {
     let norm = text.replace("\r\n", "\n");
     let end = norm.find("\n\n")?;
     let block = norm[..end].to_string();
-    let rest = norm[end + 2..].as_bytes().to_vec();
-    *buf = rest;
+    *buf = norm.as_bytes()[end + 2..].to_vec();
     let mut ev = SseEvent::default();
     let mut lines = Vec::new();
     for line in block.lines() {
