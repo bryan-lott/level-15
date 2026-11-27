@@ -2,5 +2,5 @@
 mod client;
 mod live;
 
-pub use client::{CardView, Client, Error, SearchHit};
+pub use client::{CardView, Change, Client, Error, SearchHit};
 pub use live::LiveCard;

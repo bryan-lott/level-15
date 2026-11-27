@@ -1,5 +1,5 @@
 //! `LiveCard`: a local Loro replica of one card, synced through the API.
-use crate::{Client, Error};
+use crate::{Change, Client, Error};
 use l15_core::Card;
 use loro::VersionVector;
 
@@ -87,5 +87,18 @@ impl LiveCard {
         }
         self.pull().await?;
         Ok(true)
+    }
+
+    /// Feed a [`Change`] from `Client::changes()`. A change to this card pulls; a gap or
+    /// reconnect (`needs_resync`) pulls unconditionally, since this card may have changed
+    /// unseen. Returns true if a pull happened.
+    pub async fn apply(&mut self, change: &Change) -> Result<bool, Error> {
+        match change {
+            Change::CardChanged(id) => self.on_change(id).await,
+            Change::Resync | Change::Reconnected => {
+                self.pull().await?;
+                Ok(true)
+            }
+        }
     }
 }
