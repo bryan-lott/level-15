@@ -1,4 +1,4 @@
-//! `GET /search?q=..&limit=..` -> `[{id, title}, ...]`, best match first. `q` is required.
+//! `GET /search?q=..&limit=..` -> `[{id, title}, ...]`, best match first. `q` is required but may be empty: an empty query lists all cards ordered by id.
 use crate::{ApiError, AppState, load_card};
 use axum::{
     Json,

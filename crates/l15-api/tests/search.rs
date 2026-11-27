@@ -28,3 +28,17 @@ async fn respects_limit_and_requires_q() {
     let (s, _) = get_json(&app, "/search").await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn empty_query_lists_all_cards_with_limit() {
+    let (app, _) = app();
+    for i in 0..5 {
+        create(&app, &format!("Card {i}"), "x").await;
+    }
+    let (s, v) = get_json(&app, "/search?q=").await;
+    assert_eq!(s, StatusCode::OK);
+    let all = v.as_array().unwrap().clone();
+    assert_eq!(all.len(), 5);
+    let (_, v) = get_json(&app, "/search?q=&limit=2").await;
+    assert_eq!(v.as_array().unwrap()[..], all[..2]);
+}
