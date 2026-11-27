@@ -55,17 +55,46 @@ impl Api {
         Ok(v["id"].as_str().context("no id in response")?.to_string())
     }
 
-    /// Fetch the merged snapshot and load it into a Card that writes as `peer`.
-    pub async fn open(&self, id: &str, peer: u64) -> Result<Card> {
-        let bytes = self
+    /// Raw merged snapshot bytes (import into an open Card to merge remote edits).
+    pub async fn snapshot(&self, id: &str) -> Result<Vec<u8>> {
+        Ok(self
             .http
             .get(format!("{}/cards/{id}/snapshot", self.base))
             .send()
             .await?
             .error_for_status()?
             .bytes()
-            .await?;
-        Card::from_updates(peer, &[bytes.to_vec()])
+            .await?
+            .to_vec())
+    }
+
+    /// Follow the SSE change feed, calling `on_id` with each changed card id. Returns when the
+    /// connection ends.
+    pub async fn watch(&self, mut on_id: impl FnMut(String)) -> Result<()> {
+        use futures_util::StreamExt;
+        let mut stream = self
+            .http
+            .get(format!("{}/changes", self.base))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes_stream();
+        let mut buf = String::new();
+        while let Some(chunk) = stream.next().await {
+            buf.push_str(&String::from_utf8_lossy(&chunk?));
+            while let Some(i) = buf.find('\n') {
+                let line: String = buf.drain(..=i).collect();
+                if let Some(id) = line.trim_end().strip_prefix("data:") {
+                    on_id(id.trim().to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetch the merged snapshot and load it into a Card that writes as `peer`.
+    pub async fn open(&self, id: &str, peer: u64) -> Result<Card> {
+        Card::from_updates(peer, &[self.snapshot(id).await?])
     }
 
     /// Push local ops made since `since`.

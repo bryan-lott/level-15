@@ -17,7 +17,7 @@ l15-core = { path = "../../crates/l15-core" }
 anyhow = "1"
 loro = "=1.19.1"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
@@ -43,3 +43,6 @@ l15-api = { path = "../../crates/l15-api" }
 l15-store = { path = "../../crates/l15-store" }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
+
+[[bin]]
+name = "peer"

@@ -33,3 +33,15 @@ async fn create_list_open_edit_push_roundtrip() {
     let again = api.open(&id, 43).await.unwrap();
     assert_eq!(again.body(), "first second");
 }
+
+#[tokio::test]
+async fn watch_reports_changed_card_ids() {
+    let api = Api::new(&server().await, "spike");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let w = api.clone();
+    tokio::spawn(async move { w.watch(move |id| drop(tx.send(id))).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let id = api.create("T", "x").await.unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
+    assert_eq!(got.unwrap().unwrap(), id);
+}

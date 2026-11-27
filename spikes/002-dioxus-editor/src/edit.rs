@@ -46,6 +46,30 @@ pub fn shift_cursor(cursor: usize, e: &Edit) -> usize {
     }
 }
 
+/// Char index -> UTF-16 code-unit index (what JS strings, textarea selections and CodeMirror use).
+pub fn utf16_from_char(text: &str, char_idx: usize) -> usize {
+    text.chars().take(char_idx).map(char::len_utf16).sum()
+}
+
+/// UTF-16 code-unit index -> char index (an index inside a surrogate pair rounds down).
+pub fn char_from_utf16(text: &str, utf16_idx: usize) -> usize {
+    let mut units = 0;
+    for (n, c) in text.chars().enumerate() {
+        if units + c.len_utf16() > utf16_idx {
+            return n;
+        }
+        units += c.len_utf16();
+    }
+    text.chars().count()
+}
+
+/// An edit expressed in UTF-16 units (CodeMirror / JS) converted to a char-based [`Edit`] against `text`.
+pub fn edit_from_utf16(text: &str, pos16: usize, del16: usize, ins: &str) -> Edit {
+    let pos = char_from_utf16(text, pos16);
+    let end = char_from_utf16(text, pos16 + del16);
+    Edit { pos, del: end - pos, ins: ins.to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +133,21 @@ mod tests {
     #[test]
     fn insert_exactly_at_cursor_keeps_cursor() {
         assert_eq!(shift_cursor(3, &e(3, 0, "zz")), 3);
+    }
+    #[test]
+    fn utf16_conversions() {
+        let t = "a😀é";
+        assert_eq!(utf16_from_char(t, 0), 0);
+        assert_eq!(utf16_from_char(t, 2), 3);
+        assert_eq!(utf16_from_char(t, 3), 4);
+        assert_eq!(char_from_utf16(t, 3), 2);
+        assert_eq!(char_from_utf16(t, 2), 1);
+        assert_eq!(char_from_utf16(t, 99), 3);
+        assert_eq!(utf16_from_char(t, 99), 4);
+    }
+    #[test]
+    fn edit_from_utf16_maps_units() {
+        assert_eq!(edit_from_utf16("a😀b", 3, 1, "Z"), e(2, 1, "Z"));
+        assert_eq!(edit_from_utf16("a😀b", 1, 2, ""), e(1, 1, ""));
     }
 }

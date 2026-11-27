@@ -1,0 +1,13 @@
+{
+  "name": "l15-cm-island",
+  "private": true,
+  "scripts": { "build": "esbuild island.js --bundle --minify --format=iife --outfile=../assets/cm-island.js" },
+  "dependencies": {
+    "@codemirror/commands": "^6",
+    "@codemirror/lang-markdown": "^6",
+    "@codemirror/state": "^6",
+    "@codemirror/view": "^6",
+    "mermaid": "^11"
+  },
+  "devDependencies": { "esbuild": "^0.25" }
+}
