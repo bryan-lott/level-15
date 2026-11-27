@@ -122,6 +122,15 @@ impl Store for Mem {
             .map(|(k, _)| k.clone())
             .collect())
     }
+    async fn list_cards(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>> {
+        let g = self.inner.lock().unwrap();
+        Ok(g.blobs
+            .iter()
+            .filter(|(k, v)| !v.is_empty() && after.is_none_or(|a| k.as_str() > a))
+            .map(|(k, _)| k.clone())
+            .take(limit)
+            .collect())
+    }
     async fn subscribe(&self) -> Result<BoxStream<'static, Result<String>>> {
         let rx = self.tx.subscribe();
         Ok(tokio_stream::wrappers::BroadcastStream::new(rx)

@@ -46,6 +46,10 @@ pub trait Store: Send + Sync {
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<String>>;
     /// Cards whose index entry links to `card`.
     async fn backlinks(&self, card: &str) -> Result<Vec<String>>;
+    /// Ids of cards that have at least one blob, ascending, strictly greater than `after`, at
+    /// most `limit` of them. Page by passing the last id back as `after`. Used to backfill
+    /// derived indexes after the change feed may have dropped events.
+    async fn list_cards(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>>;
     /// Ids of cards that received a blob, as they happen (from any client of the same store).
     async fn subscribe(&self) -> Result<BoxStream<'static, Result<String>>>;
 }

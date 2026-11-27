@@ -242,6 +242,32 @@ async fn feed(a: &S, b: &S) -> Result<Value> {
     Ok(json!({"first_notify_ms": ms}))
 }
 
+async fn list_cards(a: &S, b: &S) -> Result<Value> {
+    let ids = [card("la"), card("lb"), card("lc")];
+    for id in &ids {
+        a.append(id, "alice", b"x").await?;
+    }
+    let mut seen: Vec<String> = vec![];
+    let mut after: Option<String> = None;
+    loop {
+        let page = b.list_cards(after.as_deref(), 2).await?;
+        ensure!(page.len() <= 2, "page over limit: {page:?}");
+        let Some(last) = page.last().cloned() else {
+            break;
+        };
+        seen.extend(page);
+        after = Some(last);
+    }
+    let mut sorted = seen.clone();
+    sorted.sort();
+    sorted.dedup();
+    ensure!(sorted == seen, "list_cards not strictly ascending/unique");
+    for id in &ids {
+        ensure!(seen.contains(id), "{id} missing from list_cards");
+    }
+    Ok(json!({"listed": seen.len()}))
+}
+
 /// Informational: which search features the store's engine has.
 pub async fn probes(a: &S, b: &S) -> Result<Value> {
     let tag = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
@@ -346,6 +372,7 @@ pub async fn run(a: S, b: S, c: S) -> Value {
     t!("search_and_backlinks", search_and_links(&a, &b));
     t!("list_all_empty_query", list_all(&a, &b));
     t!("change_feed_and_read_after_notify", feed(&a, &b));
+    t!("list_cards_paging", list_cards(&a, &b));
     let p = probes(&a, &b)
         .await
         .unwrap_or_else(|e| json!({"error": format!("{e:#}")}));

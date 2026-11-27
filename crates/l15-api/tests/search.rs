@@ -31,7 +31,7 @@ async fn respects_limit_and_requires_q() {
 
 #[tokio::test]
 async fn empty_query_lists_all_cards_with_limit() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     for i in 0..5 {
         create(&app, &format!("Card {i}"), "x").await;
     }

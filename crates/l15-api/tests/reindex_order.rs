@@ -58,6 +58,9 @@ impl Store for Gated {
         }
         self.inner.put_index(c, t, b, l).await
     }
+    async fn list_cards(&self, after: Option<&str>, limit: usize) -> anyhow::Result<Vec<String>> {
+        self.inner.list_cards(after, limit).await
+    }
     async fn search(&self, q: &str, n: usize) -> anyhow::Result<Vec<String>> {
         self.inner.search(q, n).await
     }
