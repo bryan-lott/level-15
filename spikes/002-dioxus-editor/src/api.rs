@@ -1,0 +1,83 @@
+//! Plain-reqwest client for the level-15 API (crates/l15-client does not exist yet).
+//!
+//! The client holds a real Loro [`Card`]: it downloads the snapshot, edits locally, and pushes
+//! only the new ops (`export_since`), exactly like the API's own tests do.
+use anyhow::{Context, Result};
+use l15_core::Card;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Summary {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone)]
+pub struct Api {
+    base: String,
+    http: reqwest::Client,
+    author: String,
+}
+
+impl Api {
+    pub fn new(base: &str, author: &str) -> Self {
+        Api {
+            base: base.trim_end_matches('/').to_string(),
+            http: reqwest::Client::new(),
+            author: author.to_string(),
+        }
+    }
+
+    /// The API has no "list all" route; an empty query matches everything in the mem store.
+    pub async fn search(&self, q: &str) -> Result<Vec<Summary>> {
+        Ok(self
+            .http
+            .get(format!("{}/search", self.base))
+            .query(&[("q", q), ("limit", "200")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    pub async fn create(&self, title: &str, body: &str) -> Result<String> {
+        let v: serde_json::Value = self
+            .http
+            .post(format!("{}/cards", self.base))
+            .header("x-l15-author", &self.author)
+            .json(&serde_json::json!({"title": title, "body": body}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(v["id"].as_str().context("no id in response")?.to_string())
+    }
+
+    /// Fetch the merged snapshot and load it into a Card that writes as `peer`.
+    pub async fn open(&self, id: &str, peer: u64) -> Result<Card> {
+        let bytes = self
+            .http
+            .get(format!("{}/cards/{id}/snapshot", self.base))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        Card::from_updates(peer, &[bytes.to_vec()])
+    }
+
+    /// Push local ops made since `since`.
+    pub async fn push(&self, id: &str, card: &Card, since: &loro::VersionVector) -> Result<()> {
+        self.http
+            .post(format!("{}/cards/{id}/updates", self.base))
+            .header("x-l15-author", &self.author)
+            .header("content-type", "application/octet-stream")
+            .body(card.export_since(since)?)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+}
