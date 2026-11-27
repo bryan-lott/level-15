@@ -50,29 +50,22 @@ pub struct CardView {
 pub struct Client {
     http: reqwest::Client,
     base: String,
-    author: String,
 }
 
 impl Client {
-    /// `base_url` like `http://127.0.0.1:3000` (a trailing slash is fine). Author is "anonymous".
+    /// `base_url` like `http://127.0.0.1:3000` (a trailing slash is fine).
+    ///
+    /// The client sends no author: the server attributes every write to its own configured
+    /// single-operator identity (`L15_AUTHOR`).
     pub fn new(base_url: &str) -> Self {
         Client {
             http: reqwest::Client::new(),
             base: base_url.trim_end_matches('/').to_string(),
-            author: "anonymous".into(),
         }
     }
 
-    /// Set the `x-l15-author` header sent with every request.
-    pub fn with_author(mut self, author: &str) -> Self {
-        self.author = author.to_string();
-        self
-    }
-
     fn req(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
-        self.http
-            .request(method, format!("{}{path}", self.base))
-            .header("x-l15-author", &self.author)
+        self.http.request(method, format!("{}{path}", self.base))
     }
 
     async fn check(res: Response) -> Result<Response, Error> {
