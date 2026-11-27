@@ -1,10 +1,6 @@
 //! `POST /cards` `{title, body}` -> 201 `{id}`. The reference handler: other routes follow its style.
 use crate::{ApiError, AppState};
-use axum::{
-    Json,
-    extract::State,
-    http::StatusCode,
-};
+use axum::{Json, extract::State, http::StatusCode};
 use l15_core::Card;
 use serde::Deserialize;
 use serde_json::{Value, json};

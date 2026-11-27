@@ -116,7 +116,12 @@ pub async fn app_with(store: Arc<dyn Store>, author: &str, recovery: Recovery) -
         }
     };
     let indexer = Indexer::default();
-    tokio::spawn(reindex_worker(store.clone(), indexer.clone(), feed, recovery));
+    tokio::spawn(reindex_worker(
+        store.clone(),
+        indexer.clone(),
+        feed,
+        recovery,
+    ));
     Router::new()
         .route("/cards", post(routes::create_card::handler))
         .route("/cards/{id}", get(routes::get_card::handler))
