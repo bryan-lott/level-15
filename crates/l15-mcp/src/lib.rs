@@ -2,7 +2,7 @@ use reqwest::{Client, Response, StatusCode, Url};
 use rmcp::{
     ErrorData, Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ServerCapabilities, ServerInfo},
+    model::{ServerCapabilities, ServerConfig},
     schemars::JsonSchema,
     tool, tool_handler, tool_router,
 };
@@ -108,7 +108,7 @@ pub struct Card {
     pub id: String,
     pub title: String,
     pub body: String,
-    /// Card identifiers linked in the Markdown body using [[id]] syntax.
+    /// Card identifiers linked in the Markdown body using `[[id]]` syntax.
     pub links: Vec<String>,
 }
 
@@ -219,8 +219,8 @@ impl Level15Mcp {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Level15Mcp {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "Use these tools to create, search, and read level-15 cards and follow wiki links. This MCP only connects to a localhost API and does not send a client-supplied author identity. Existing-card writes are intentionally not exposed: the HTTP API accepts opaque Loro CRDT update bytes, which are not safe to synthesize. The tool set therefore does not pretend to offer text editing.",
         )
     }

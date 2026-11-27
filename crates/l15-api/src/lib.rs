@@ -73,7 +73,7 @@ impl Indexer {
     }
 }
 
-/// Build the router and start this instance's reindex worker (see [`reindex_worker`]).
+/// Build the router and start this instance's background reindex worker.
 /// Must be called inside a Tokio runtime. Subscribes to the change feed before returning, so
 /// any write made after `app` returns is seen by the worker.
 pub async fn app(store: Arc<dyn Store>) -> Router {

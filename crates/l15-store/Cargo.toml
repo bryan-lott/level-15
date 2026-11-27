@@ -3,6 +3,7 @@ name = "l15-store"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+publish = false
 description = "Storage seam for level-15: the Store trait, adapters (in-memory, SurrealDB) and the contract suite."
 
 [dependencies]

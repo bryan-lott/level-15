@@ -3,6 +3,7 @@ name = "l15-api"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+publish = false
 description = "HTTP API for level-15: every client (TUI, Tauri, agents) talks to the store through this."
 
 [dependencies]

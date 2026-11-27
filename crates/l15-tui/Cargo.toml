@@ -3,6 +3,7 @@ name = "l15-tui"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+publish = false
 description = "ratatui terminal client for level-15."
 
 [dependencies]

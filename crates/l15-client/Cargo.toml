@@ -3,6 +3,7 @@ name = "l15-client"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+publish = false
 description = "Rust client for the level-15 HTTP API: typed calls, change stream, LiveCard sync."
 
 [dependencies]
