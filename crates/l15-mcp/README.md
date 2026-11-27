@@ -1,0 +1,42 @@
+# level-15 MCP server
+
+`l15-mcp` is a Model Context Protocol (MCP) stdio server for an already-running level-15 HTTP API. It gives agents structured tools rather than asking them to construct HTTP requests or raw Loro CRDT updates.
+
+## Run
+
+Start the API first (default address `http://127.0.0.1:7415`), then configure your MCP client to launch:
+
+```sh
+cargo run --quiet --package l15-mcp --bin l15-mcp
+```
+
+- `L15_API_URL`: API base URL; defaults to `http://127.0.0.1:7415`. The MCP rejects non-local hosts, HTTPS URLs, and URLs with credentials or path prefixes.
+
+The MCP does not send `x-l15-author` or treat a client-supplied name as identity. Until the API has a server-controlled author setting, writes use its default author (`anonymous`).
+
+Example generic MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "level-15": {
+      "command": "cargo",
+      "args": ["run", "--quiet", "--package", "l15-mcp", "--bin", "l15-mcp"],
+      "env": {
+        "L15_API_URL": "http://127.0.0.1:7415"
+      }
+    }
+  }
+}
+```
+
+Build the executable first and replace `cargo ...` with its full path if the MCP client does not inherit your Rust toolchain environment.
+
+## Tools
+
+- `create_card`: create a card with a non-empty title and optional Markdown body; returns its id. Use `[[card-id]]` to link to other cards.
+- `get_card`: retrieve the merged title, body, and link ids by exact id.
+- `search_cards`: search by free text; all query words must match; limit defaults to 20 and API clamps it to 1–200.
+- `get_backlinks`: list card ids linking to a specified id.
+
+Editing existing cards is intentionally not exposed. The HTTP API only accepts opaque Loro CRDT update bytes for edits; agents should not fabricate those bytes. The tool descriptions and server instructions make this limitation explicit. The server forwards API errors to MCP callers with the HTTP status and response body.
