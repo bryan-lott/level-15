@@ -51,7 +51,7 @@ async fn update_is_merged_reindexed_and_attributed() {
     assert_eq!(store.backlinks(&target).await.unwrap(), vec![id.clone()]);
     let blobs = store.load(&id).await.unwrap();
     assert_eq!(blobs.len(), 2);
-    assert!(blobs.iter().any(|b| b.author == "alice"));
+    assert!(blobs.iter().all(|b| b.author == "operator"));
 }
 
 #[tokio::test]

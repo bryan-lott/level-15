@@ -1,10 +1,6 @@
 //! `POST /cards` `{title, body}` -> 201 `{id}`. The reference handler: other routes follow its style.
-use crate::{ApiError, AppState, author, reindex};
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-};
+use crate::{ApiError, AppState, reindex};
+use axum::{Json, extract::State, http::StatusCode};
 use l15_core::Card;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,7 +14,6 @@ pub struct NewCard {
 
 pub async fn handler(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Json(new): Json<NewCard>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     if new.title.trim().is_empty() {
@@ -30,7 +25,7 @@ pub async fn handler(
     card.set_title(&new.title)?;
     card.insert(0, &new.body)?;
     st.store
-        .append(&id, &author(&headers), &card.export_since(&start)?)
+        .append(&id, &st.author, &card.export_since(&start)?)
         .await?;
     reindex(st.store.as_ref(), &id, &card).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))

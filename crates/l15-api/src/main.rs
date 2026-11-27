@@ -3,6 +3,7 @@
 //! Environment:
 //! - `L15_STORE`: `surreal` (default) or `mem` (in-memory, for development; data is lost on exit)
 //! - `L15_SURREAL`: SurrealDB address (default `127.0.0.1:8000`, see docker-compose.yml)
+//! - `L15_AUTHOR`: author recorded on every write (default `operator`); clients cannot override it
 //! - `L15_BIND`: listen address (default `127.0.0.1:7415`)
 use anyhow::{Context, Result, bail};
 use l15_store::{Store, mem::Mem, surreal::Surr};
@@ -28,6 +29,10 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("binding {bind}"))?;
     eprintln!("level-15 API on http://{bind} (store: {})", store.name());
-    axum::serve(listener, l15_api::app(store)).await?;
+    axum::serve(
+        listener,
+        l15_api::app_with_author(store, &env("L15_AUTHOR", l15_api::DEFAULT_AUTHOR)),
+    )
+    .await?;
     Ok(())
 }
