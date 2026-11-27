@@ -1,6 +1,10 @@
 //! Shared test helpers: an app over the in-memory store, and request shortcuts.
 #![allow(dead_code)]
-use axum::{Router, body::Body, http::{Request, StatusCode}};
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
 use http_body_util::BodyExt;
 use l15_store::{Store, mem::Mem};
 use serde_json::Value;
@@ -26,14 +30,22 @@ pub async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
 }
 
 pub async fn post_json(app: &Router, uri: &str, v: Value) -> (StatusCode, Value) {
-    let req = Request::post(uri).header("content-type", "application/json").body(Body::from(v.to_string())).unwrap();
+    let req = Request::post(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(v.to_string()))
+        .unwrap();
     let (s, b) = send(app, req).await;
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
 /// Create a card via the API; returns its id.
 pub async fn create(app: &Router, title: &str, body: &str) -> String {
-    let (s, v) = post_json(app, "/cards", serde_json::json!({"title": title, "body": body})).await;
+    let (s, v) = post_json(
+        app,
+        "/cards",
+        serde_json::json!({"title": title, "body": body}),
+    )
+    .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     v["id"].as_str().unwrap().to_string()
 }

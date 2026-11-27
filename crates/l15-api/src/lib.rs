@@ -41,7 +41,10 @@ pub fn app(store: Arc<dyn Store>) -> Router {
 
 /// Author of a write, from the `x-l15-author` header.
 pub fn author(h: &HeaderMap) -> String {
-    h.get("x-l15-author").and_then(|v| v.to_str().ok()).unwrap_or("anonymous").to_string()
+    h.get("x-l15-author")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("anonymous")
+        .to_string()
 }
 
 /// Load every blob of `id` and merge them. `None` if the card has no blobs (doesn't exist).
@@ -57,7 +60,9 @@ pub async fn load_card(store: &dyn Store, id: &str) -> Result<Option<Card>, ApiE
 
 /// Rewrite the card's search/backlink entry from its merged state.
 pub async fn reindex(store: &dyn Store, id: &str, card: &Card) -> Result<(), ApiError> {
-    store.put_index(id, &card.title(), &card.body(), &card.links()).await?;
+    store
+        .put_index(id, &card.title(), &card.body(), &card.links())
+        .await?;
     Ok(())
 }
 
@@ -80,7 +85,9 @@ impl IntoResponse for ApiError {
         match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
             ApiError::NotFound => StatusCode::NOT_FOUND.into_response(),
-            ApiError::Internal(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+            ApiError::Internal(e) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response()
+            }
         }
     }
 }

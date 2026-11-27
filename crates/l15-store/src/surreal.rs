@@ -39,7 +39,11 @@ DEFINE INDEX IF NOT EXISTS idx_links ON idx FIELDS links;
 impl Surr {
     pub async fn connect(addr: &str) -> Result<Self> {
         let db = Surreal::new::<Ws>(addr).await?;
-        db.signin(Root { username: "root".into(), password: "pw".into() }).await?;
+        db.signin(Root {
+            username: "root".into(),
+            password: "pw".into(),
+        })
+        .await?;
         db.use_ns("l15").use_db("l15").await?;
         db.query(SCHEMA).await?.check()?;
         Ok(Surr { db })
@@ -68,13 +72,34 @@ impl Store for Surr {
         Ok(bid)
     }
     async fn load(&self, card: &str) -> Result<Vec<Blob>> {
-        let mut r = self.db.query("SELECT bid, author, bytes FROM blob WHERE card = $card").bind(("card", card.to_string())).await?;
+        let mut r = self
+            .db
+            .query("SELECT bid, author, bytes FROM blob WHERE card = $card")
+            .bind(("card", card.to_string()))
+            .await?;
         let rows: Vec<BlobRow> = r.take(0)?;
-        Ok(rows.into_iter().map(|b| Blob { id: b.bid, author: b.author, bytes: b.bytes.to_vec() }).collect())
+        Ok(rows
+            .into_iter()
+            .map(|b| Blob {
+                id: b.bid,
+                author: b.author,
+                bytes: b.bytes.to_vec(),
+            })
+            .collect())
     }
-    async fn compact(&self, card: &str, author: &str, snapshot: &[u8], covered: &[String]) -> Result<()> {
+    async fn compact(
+        &self,
+        card: &str,
+        author: &str,
+        snapshot: &[u8],
+        covered: &[String],
+    ) -> Result<()> {
         self.append(card, author, snapshot).await?;
-        self.db.query("DELETE blob WHERE bid IN $ids").bind(("ids", covered.to_vec())).await?.check()?;
+        self.db
+            .query("DELETE blob WHERE bid IN $ids")
+            .bind(("ids", covered.to_vec()))
+            .await?
+            .check()?;
         Ok(())
     }
     async fn put_index(&self, card: &str, title: &str, body: &str, links: &[String]) -> Result<()> {
@@ -109,24 +134,37 @@ impl Store for Surr {
         Ok(rows.into_iter().map(|c| c.card).collect())
     }
     async fn backlinks(&self, card: &str) -> Result<Vec<String>> {
-        let mut r = self.db.query("SELECT card FROM idx WHERE links CONTAINS $c").bind(("c", card.to_string())).await?;
+        let mut r = self
+            .db
+            .query("SELECT card FROM idx WHERE links CONTAINS $c")
+            .bind(("c", card.to_string()))
+            .await?;
         let rows: Vec<CardRow> = r.take(0)?;
         Ok(rows.into_iter().map(|c| c.card).collect())
     }
     async fn subscribe(&self) -> Result<BoxStream<'static, Result<String>>> {
-        let stream = self.db.select::<Vec<serde_json::Value>>("blob").live().await?;
+        let stream = self
+            .db
+            .select::<Vec<serde_json::Value>>("blob")
+            .live()
+            .await?;
         Ok(stream
-            .filter_map(|n: surrealdb::Result<surrealdb::Notification<serde_json::Value>>| async move {
-                match n {
-                    Ok(n) => {
-                        if format!("{:?}", n.action) != "Create" {
-                            return None;
+            .filter_map(
+                |n: surrealdb::Result<surrealdb::Notification<serde_json::Value>>| async move {
+                    match n {
+                        Ok(n) => {
+                            if format!("{:?}", n.action) != "Create" {
+                                return None;
+                            }
+                            n.data
+                                .get("card")
+                                .and_then(|c| c.as_str())
+                                .map(|c| Ok(c.to_string()))
                         }
-                        n.data.get("card").and_then(|c| c.as_str()).map(|c| Ok(c.to_string()))
+                        Err(e) => Some(Err(anyhow::anyhow!(e.to_string()))),
                     }
-                    Err(e) => Some(Err(anyhow::anyhow!(e.to_string()))),
-                }
-            })
+                },
+            )
             .boxed())
     }
 }

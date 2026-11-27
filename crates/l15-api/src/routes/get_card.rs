@@ -1,9 +1,15 @@
 //! `GET /cards/{id}`: return merged card.
-use crate::{AppState, load_card, ApiError};
-use axum::{extract::{Path, State}, Json, response::IntoResponse};
-use serde_json::{json, Value};
+use crate::{ApiError, AppState, load_card};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use serde_json::{Value, json};
 
-pub async fn handler(State(st): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+pub async fn handler(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
     // Load and merge the card.
     let card_opt = load_card(st.store.as_ref(), &id).await?;
     let card = match card_opt {

@@ -1,5 +1,8 @@
 mod common;
-use axum::{body::Body, http::{Request, StatusCode}};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
 use common::*;
 use l15_core::Card;
 
@@ -13,8 +16,19 @@ async fn post_bytes(app: &axum::Router, id: &str, bytes: Vec<u8>) -> StatusCode 
 }
 
 /// A client's edit: fetch the snapshot, edit locally, post only the new ops.
-async fn client_edit(app: &axum::Router, id: &str, peer: u64, f: impl FnOnce(&mut Card)) -> Vec<u8> {
-    let (_, snap) = send(app, Request::get(format!("/cards/{id}/snapshot")).body(Body::empty()).unwrap()).await;
+async fn client_edit(
+    app: &axum::Router,
+    id: &str,
+    peer: u64,
+    f: impl FnOnce(&mut Card),
+) -> Vec<u8> {
+    let (_, snap) = send(
+        app,
+        Request::get(format!("/cards/{id}/snapshot"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     let mut c = Card::from_updates(peer, &[snap]).unwrap();
     let v = c.version();
     f(&mut c);
@@ -26,7 +40,10 @@ async fn update_is_merged_reindexed_and_attributed() {
     let (app, store) = app();
     let target = create(&app, "Target", "").await;
     let id = create(&app, "Note", "hello").await;
-    let upd = client_edit(&app, &id, 11, |c| c.insert(5, &format!(" giraffe [[{target}]]")).unwrap()).await;
+    let upd = client_edit(&app, &id, 11, |c| {
+        c.insert(5, &format!(" giraffe [[{target}]]")).unwrap()
+    })
+    .await;
     assert_eq!(post_bytes(&app, &id, upd).await, StatusCode::NO_CONTENT);
     let (_, v) = get_json(&app, &format!("/cards/{id}")).await;
     assert_eq!(v["body"], format!("hello giraffe [[{target}]]"));
@@ -54,6 +71,12 @@ async fn rejects_bad_input() {
     let (app, _) = app();
     let id = create(&app, "Note", "x").await;
     assert_eq!(post_bytes(&app, &id, vec![]).await, StatusCode::BAD_REQUEST);
-    assert_eq!(post_bytes(&app, &id, b"not a loro update".to_vec()).await, StatusCode::BAD_REQUEST);
-    assert_eq!(post_bytes(&app, "nope", vec![1, 2, 3]).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        post_bytes(&app, &id, b"not a loro update".to_vec()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post_bytes(&app, "nope", vec![1, 2, 3]).await,
+        StatusCode::NOT_FOUND
+    );
 }

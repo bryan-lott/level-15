@@ -54,11 +54,12 @@ pub fn snapshot(blobs: &[Vec<u8>]) -> Vec<u8> {
 }
 
 const VOCAB: &[&str] = &[
-    "graph", "notecard", "memory", "river", "garden", "kernel", "lantern", "harbor", "orbit", "prism", "copper",
-    "falcon", "meadow", "signal", "vector", "ember", "glacier", "cobalt", "willow", "tundra", "beacon", "quartz",
-    "saffron", "thunder", "velvet", "atlas", "canyon", "drift", "echo", "fjord", "granite", "hollow", "ivory",
-    "juniper", "kestrel", "lagoon", "mosaic", "nebula", "obsidian", "pepper", "quiver", "raven", "summit", "timber",
-    "umber", "vortex", "walnut", "yarrow", "zephyr", "running", "runs", "ran", "planning", "plans", "café",
+    "graph", "notecard", "memory", "river", "garden", "kernel", "lantern", "harbor", "orbit",
+    "prism", "copper", "falcon", "meadow", "signal", "vector", "ember", "glacier", "cobalt",
+    "willow", "tundra", "beacon", "quartz", "saffron", "thunder", "velvet", "atlas", "canyon",
+    "drift", "echo", "fjord", "granite", "hollow", "ivory", "juniper", "kestrel", "lagoon",
+    "mosaic", "nebula", "obsidian", "pepper", "quiver", "raven", "summit", "timber", "umber",
+    "vortex", "walnut", "yarrow", "zephyr", "running", "runs", "ran", "planning", "plans", "café",
 ];
 
 /// A Markdown card body with a heading, prose, a list, a `[[link]]`, and sometimes a mermaid block.
@@ -77,7 +78,11 @@ pub fn markdown_card(rng: &mut StdRng, n: usize, links: &[String]) -> (String, S
         body.push_str(&format!("See [[{l}]].\n"));
     }
     if rng.random_bool(0.2) {
-        body.push_str(&format!("\n```mermaid\nflowchart LR\n  {} --> {}\n```\n", w(rng), w(rng)));
+        body.push_str(&format!(
+            "\n```mermaid\nflowchart LR\n  {} --> {}\n```\n",
+            w(rng),
+            w(rng)
+        ));
     }
     (title, body)
 }

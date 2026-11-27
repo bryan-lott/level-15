@@ -31,7 +31,13 @@ pub trait Store: Send + Sync {
     /// Every live blob of `card`, any order.
     async fn load(&self, card: &str) -> Result<Vec<Blob>>;
     /// Store `snapshot` as a blob of `card`, then remove the blobs in `covered`.
-    async fn compact(&self, card: &str, author: &str, snapshot: &[u8], covered: &[String]) -> Result<()>;
+    async fn compact(
+        &self,
+        card: &str,
+        author: &str,
+        snapshot: &[u8],
+        covered: &[String],
+    ) -> Result<()>;
     /// Upsert the card's derived search/backlink entry.
     async fn put_index(&self, card: &str, title: &str, body: &str, links: &[String]) -> Result<()>;
     /// Card ids matching a free-text query (all words must match), best first when ranked.

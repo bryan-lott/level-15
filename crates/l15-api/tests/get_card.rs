@@ -9,7 +9,10 @@ async fn returns_merged_card() {
     let id = create(&app, "Title", &format!("body with [[{other}]]")).await;
     let (s, v) = get_json(&app, &format!("/cards/{id}")).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(v, serde_json::json!({"id": id, "title": "Title", "body": format!("body with [[{other}]]"), "links": [other]}));
+    assert_eq!(
+        v,
+        serde_json::json!({"id": id, "title": "Title", "body": format!("body with [[{other}]]"), "links": [other]})
+    );
 }
 
 #[tokio::test]

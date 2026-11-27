@@ -92,11 +92,15 @@ pub fn links(markdown: &str) -> Vec<String> {
     for line in markdown.lines() {
         let t = line.trim_start();
         let marker: String = t.chars().take_while(|&c| c == '`' || c == '~').collect();
-        let is_fence = marker.len() >= 3 && marker.chars().all(|c| c == marker.chars().next().unwrap());
+        let is_fence =
+            marker.len() >= 3 && marker.chars().all(|c| c == marker.chars().next().unwrap());
         match &fence {
             Some(open) => {
                 // Close on a fence of the same char, at least as long, with nothing after it.
-                if is_fence && marker.starts_with(open.as_str()) && t[marker.len()..].trim().is_empty() {
+                if is_fence
+                    && marker.starts_with(open.as_str())
+                    && t[marker.len()..].trim().is_empty()
+                {
                     fence = None;
                 }
                 continue;
@@ -155,7 +159,8 @@ mod tests {
     use super::*;
 
     fn sync(from: &Card, to: &mut Card) {
-        to.import(&from.export_since(&to.version()).unwrap()).unwrap();
+        to.import(&from.export_since(&to.version()).unwrap())
+            .unwrap();
     }
 
     #[test]
@@ -217,7 +222,10 @@ mod tests {
         assert_eq!(l("[[42|My Card]] [[ 99 | x]]"), ["42", "99"]);
         assert_eq!(l("[[3]] [[1]] [[3]] [[2]] [[1]]"), ["3", "1", "2"]);
         assert_eq!(l("[[1]]\n```\n[[2]]\n```\n[[3]]"), ["1", "3"]);
-        assert_eq!(l("[[1]]\n~~~rust\n[[2]]\n```\n[[4]]\n~~~\n[[3]]"), ["1", "3"]);
+        assert_eq!(
+            l("[[1]]\n~~~rust\n[[2]]\n```\n[[4]]\n~~~\n[[3]]"),
+            ["1", "3"]
+        );
         assert_eq!(l("[[1]] `[[2]]` ``a ` [[5]]`` [[3]]"), ["1", "3"]);
         assert_eq!(l("[[42]] [[]] [[ |x]] [[99]]"), ["42", "99"]);
         assert_eq!(l("See [[café|coffee]] and [[日本語]]."), ["café", "日本語"]);
