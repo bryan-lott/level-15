@@ -1,0 +1,20 @@
+[package]
+name = "l15-tui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "ratatui terminal client for level-15."
+
+[dependencies]
+l15-client = { path = "../l15-client" }
+anyhow.workspace = true
+futures.workspace = true
+tokio.workspace = true
+ratatui = "0.25"
+crossterm = { version = "0.27", features = ["event-stream"] }
+
+[dev-dependencies]
+axum = "0.8"
+l15-api = { path = "../l15-api" }
+l15-store = { path = "../l15-store" }
+l15-core = { path = "../l15-core" }
