@@ -124,7 +124,7 @@ async fn mcp_does_not_claim_a_client_supplied_author_identity() {
         .unwrap();
 
     let blobs = memory.load(&created.0.id).await.unwrap();
-    assert_eq!(blobs[0].author, "anonymous");
+    assert_eq!(blobs[0].author, l15_api::DEFAULT_AUTHOR);
     let _ = stop.send(());
 }
 
