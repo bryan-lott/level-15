@@ -1,7 +1,13 @@
-//! TODO: see the route list in lib.rs.
-use crate::AppState;
-use axum::{extract::State, http::StatusCode};
+//! `GET /cards/{id}/snapshot`: return merged Loro snapshot bytes.
+use crate::{AppState, load_card, ApiError};
+use axum::{extract::{Path, State}, http::header::CONTENT_TYPE, response::IntoResponse};
 
-pub async fn handler(State(_st): State<AppState>) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+pub async fn handler(State(st): State<AppState>, Path(id): Path<String>) -> Result<impl IntoResponse, ApiError> {
+    let card_opt = load_card(st.store.as_ref(), &id).await?;
+    let card = match card_opt {
+        Some(c) => c,
+        None => return Err(ApiError::NotFound),
+    };
+    let bytes = card.snapshot()?;
+    Ok(([(CONTENT_TYPE, "application/octet-stream")], bytes))
 }
