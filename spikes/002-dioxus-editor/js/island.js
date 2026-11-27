@@ -35,6 +35,7 @@ window.l15cm = {
   remote(pos, del, ins) {
     view.dispatch({ changes: { from: pos, to: pos + del, insert: ins }, annotations: remote.of(true) });
   },
+  setHead(n) { view.focus(); view.dispatch({ selection: { anchor: n } }); },
   head() { return view.state.selection.main.head; },
   type(s) { view.dispatch(view.state.replaceSelection(s)); }, // for the latency harness
   text() { return view.state.doc.toString(); },

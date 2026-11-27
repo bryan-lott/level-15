@@ -99,11 +99,16 @@ impl Api {
 
     /// Push local ops made since `since`.
     pub async fn push(&self, id: &str, card: &Card, since: &loro::VersionVector) -> Result<()> {
+        self.push_bytes(id, card.export_since(since)?).await
+    }
+
+    /// Push an already exported update blob.
+    pub async fn push_bytes(&self, id: &str, bytes: Vec<u8>) -> Result<()> {
         self.http
             .post(format!("{}/cards/{id}/updates", self.base))
             .header("x-l15-author", &self.author)
             .header("content-type", "application/octet-stream")
-            .body(card.export_since(since)?)
+            .body(bytes)
             .send()
             .await?
             .error_for_status()?;
