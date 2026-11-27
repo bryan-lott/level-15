@@ -39,7 +39,7 @@ async fn main() -> Result<()> {
         .with_context(|| format!("binding {addr}"))?;
     let bind = listener.local_addr()?;
     eprintln!("level-15 API on http://{bind} (store: {})", store.name());
-    axum::serve(listener, l15_api::app(store)).await?;
+    axum::serve(listener, l15_api::app(store).await).await?;
     Ok(())
 }
 

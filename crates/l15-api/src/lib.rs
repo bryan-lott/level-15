@@ -18,16 +18,28 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures::{FutureExt, StreamExt, stream::BoxStream};
 use l15_core::Card;
 use l15_store::Store;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn Store>,
 }
 
-pub fn app(store: Arc<dyn Store>) -> Router {
+/// Build the router and start this instance's reindex worker (see [`reindex_worker`]).
+/// Must be called inside a Tokio runtime. Subscribes to the change feed before returning, so
+/// any write made after `app` returns is seen by the worker.
+pub async fn app(store: Arc<dyn Store>) -> Router {
+    let feed = match store.subscribe().await {
+        Ok(f) => Some(f),
+        Err(e) => {
+            eprintln!("reindex: initial subscribe failed, will retry: {e:#}");
+            None
+        }
+    };
+    tokio::spawn(reindex_worker(store.clone(), feed));
     Router::new()
         .route("/cards", post(routes::create_card::handler))
         .route("/cards/{id}", get(routes::get_card::handler))
@@ -37,6 +49,59 @@ pub fn app(store: Arc<dyn Store>) -> Router {
         .route("/search", get(routes::search::handler))
         .route("/changes", get(routes::changes::handler))
         .with_state(AppState { store })
+}
+
+/// Background task: for every card id on the change feed, reload the card and reindex it.
+///
+/// Events arrive after their blob was appended and are handled one at a time, so the last
+/// reindex of a card always sees all of its blobs, whichever instance wrote them. Ids already
+/// queued are coalesced. Feed errors (e.g. lag) and reindex failures are logged and skipped; a
+/// feed that ends is resubscribed after a pause.
+async fn reindex_worker(
+    store: Arc<dyn Store>,
+    mut feed: Option<BoxStream<'static, anyhow::Result<String>>>,
+) {
+    loop {
+        let mut stream = match feed.take() {
+            Some(f) => f,
+            None => match store.subscribe().await {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("reindex: subscribe failed: {e:#}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            },
+        };
+        while let Some(first) = stream.next().await {
+            // Collect this event plus everything already queued, dropping duplicate ids.
+            let mut pending = BTreeSet::new();
+            let mut item = Some(first);
+            while let Some(ev) = item {
+                match ev {
+                    Ok(id) => {
+                        pending.insert(id);
+                    }
+                    Err(e) => eprintln!("reindex: change feed error: {e:#}"),
+                }
+                item = stream.next().now_or_never().flatten();
+            }
+            for id in pending {
+                if let Err(e) = reindex_id(store.as_ref(), &id).await {
+                    eprintln!("reindex: card {id}: {e:?}");
+                }
+            }
+        }
+        eprintln!("reindex: change feed ended, resubscribing");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn reindex_id(store: &dyn Store, id: &str) -> Result<(), ApiError> {
+    if let Some(card) = load_card(store, id).await? {
+        reindex(store, id, &card).await?;
+    }
+    Ok(())
 }
 
 /// Author of a write, from the `x-l15-author` header.

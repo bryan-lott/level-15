@@ -7,7 +7,7 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn streams_changed_card_ids() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let res = app
         .clone()
         .oneshot(Request::get("/changes").body(Body::empty()).unwrap())

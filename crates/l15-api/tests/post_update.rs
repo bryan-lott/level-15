@@ -37,7 +37,7 @@ async fn client_edit(
 
 #[tokio::test]
 async fn update_is_merged_reindexed_and_attributed() {
-    let (app, store) = app();
+    let (app, store) = app().await;
     let target = create(&app, "Target", "").await;
     let id = create(&app, "Note", "hello").await;
     let upd = client_edit(&app, &id, 11, |c| {
@@ -56,7 +56,7 @@ async fn update_is_merged_reindexed_and_attributed() {
 
 #[tokio::test]
 async fn concurrent_client_edits_both_survive() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let id = create(&app, "Note", "ab").await;
     let u1 = client_edit(&app, &id, 21, |c| c.insert(0, "X").unwrap()).await;
     let u2 = client_edit(&app, &id, 22, |c| c.insert(2, "Y").unwrap()).await;
@@ -68,7 +68,7 @@ async fn concurrent_client_edits_both_survive() {
 
 #[tokio::test]
 async fn rejects_bad_input() {
-    let (app, _) = app();
+    let (app, _) = app().await;
     let id = create(&app, "Note", "x").await;
     assert_eq!(post_bytes(&app, &id, vec![]).await, StatusCode::BAD_REQUEST);
     assert_eq!(

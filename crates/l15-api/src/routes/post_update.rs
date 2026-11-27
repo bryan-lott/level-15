@@ -30,9 +30,9 @@ pub async fn handler(
     // Append to store
     st.store.append(&id, &author(&headers), &body).await?;
 
-    // Reindex card for search/backlinks.
-    // TODO: two concurrent updates can reindex out of order, leaving the index one edit stale
-    // until the next write. Fix with a per-card reindex worker driven by the change feed.
+    // Reindex now so the writer can search its own write immediately. Concurrent updates may
+    // do this out of order; the feed-driven worker (`reindex_worker`) then reindexes the final
+    // state, so a stale entry is only transient.
     reindex(st.store.as_ref(), &id, &card).await?;
 
     Ok(StatusCode::NO_CONTENT)
