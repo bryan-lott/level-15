@@ -99,6 +99,7 @@ fn fast() -> Recovery {
         retry_delay: Duration::from_millis(5),
         max_retry_delay: Duration::from_millis(20),
         page_size: 2,
+        ..Recovery::default()
     }
 }
 
