@@ -1,0 +1,34 @@
+[package]
+name = "l15-desktop"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+description = "Dioxus desktop (WebView) client for level-15."
+
+[features]
+default = ["gui"]
+# The window itself. Without it only the UI-free library (state, session, edit, md) builds,
+# which needs no system libraries.
+gui = ["dep:dioxus", "dep:serde"]
+
+[dependencies]
+l15-client = { path = "../l15-client" }
+anyhow.workspace = true
+futures.workspace = true
+tokio.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+url = "2"
+serde = { workspace = true, optional = true }
+dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "launch", "desktop", "document"], optional = true }
+
+[[bin]]
+name = "l15-desktop"
+required-features = ["gui"]
+
+[dev-dependencies]
+axum = "0.8"
+l15-api = { path = "../l15-api" }
+l15-store = { path = "../l15-store" }
+l15-core = { path = "../l15-core" }
+async-trait = "0.1"

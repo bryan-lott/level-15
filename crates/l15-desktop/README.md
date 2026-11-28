@@ -1,0 +1,81 @@
+# l15-desktop
+
+Dioxus 0.7 desktop client for level-15: a WebView window whose UI, state and sync logic are all Rust
+(the only JavaScript is two small snippets in `src/app.rs` that read and set the textarea caret).
+
+```
+l15-desktop [--api URL]        # or L15_API_URL; default http://127.0.0.1:7415
+```
+
+The API URL must be plain `http://` to a loopback address (`localhost`, `127.x.x.x`, `[::1]`), with no
+credentials or path; anything else is refused at startup, like `l15-mcp`.
+
+## What it does
+
+- Card list with search as you type; click a card to open it; **Ctrl-N** (Cmd-N) new card (the title
+  field gets focus), **Ctrl-S** pushes now.
+- Title and body editing. Edits go into a local Loro replica (`l15_client::LiveCard`) and are pushed 300 ms
+  after the last keystroke. As in the TUI, a failed push never drops an edit: switching cards stays on the
+  edited card, and the close button keeps the window open (a second close within 3 s quits and discards).
+- Live Markdown preview (pulldown-cmark; raw HTML is escaped, and link/image targets other than
+  http, https, mailto and relative ones are dropped). Mermaid is not rendered in v1: ` ```mermaid ` blocks
+  show as code (`<code class="language-mermaid">`).
+- Remote edits merge live. The caret follows a Loro stable cursor, so it stays on the same logical
+  character, also among repeated characters.
+- Backlinks panel; clicking one opens it.
+
+Not in v1: undo across a remote edit (setting the textarea's value resets the browser's undo stack),
+syntax highlighting (the CodeMirror island from spike 002 is the drop-in for that), a selection that
+survives a remote edit (it collapses to the caret).
+
+## Layout
+
+| file | what |
+|---|---|
+| `src/state.rs` | UI-free state: list, editor buffers, shortcuts, `Msg` -> `Cmd`. Unit-tested. |
+| `src/session.rs` | Performs `Cmd`s against the API, debounced push, remote merge, edit-loss rules (same as `l15-tui`). Integration-tested in `tests/session.rs` against an in-process API. |
+| `src/edit.rs` | Textarea text -> CRDT edit (`diff`), `rebase`, UTF-16 <-> char conversions (from spike 002). |
+| `src/md.rs` | Markdown -> HTML. |
+| `src/config.rs` | `--api` / `L15_API_URL`, loopback check. |
+| `src/app.rs` | The Dioxus components and the one task that owns the `Session`. Thin; excluded from mutation testing. |
+| `src/selftest.rs` | `L15_SELFTEST=1`: drives the real window and prints one `SELFTEST {...}` line (see below). |
+
+The textarea is uncontrolled, so typing never waits on Rust. When a remote edit arrives the app reads the
+textarea (text and caret), merges, and writes the merged text back **only if the textarea still holds
+what the merge started from**. If the user typed in between, those keystrokes are taken first (moved over
+the merge with `edit::rebase`) and the write is retried, so a remote edit is never undone by a stale
+overwrite.
+
+## Build
+
+The library (state, session, edit, md, config) builds and tests without any system library:
+
+```
+cargo test -p l15-desktop --no-default-features
+```
+
+The window needs the WebKitGTK stack and `libxdo` (dioxus-desktop links it through `muda`):
+
+```
+# Debian / Ubuntu (this is what .github/workflows/ci.yml installs)
+sudo apt-get install libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev
+# Arch
+sudo pacman -S webkit2gtk-4.1 xdotool
+```
+
+Without `libxdo` installed, `scripts/no-libxdo.sh` writes a cargo config that patches it out of
+`muda`/`tray-icon` (it only backs text-editing menu items we do not use):
+
+```
+scripts/no-libxdo.sh
+cargo --config target/no-libxdo/config.toml build -p l15-desktop
+git checkout Cargo.lock   # cargo rewrites it for the patch; do not commit that
+```
+
+Run against a dev API: `L15_STORE=mem cargo run -p l15-api`, then `cargo run --release -p l15-desktop`.
+
+## Measured
+
+Release build (`opt-level=3` workspace default, no LTO, not stripped) and a debug-build selftest on
+CachyOS / KDE Wayland / WebKitGTK 2.54, nested KWin, `L15_SELFTEST=1`: see the card handoff for the numbers
+and `src/selftest.rs` for what is measured.
