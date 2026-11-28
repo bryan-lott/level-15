@@ -36,7 +36,7 @@ pub fn diff(old: &str, new: &str) -> Option<Edit> {
 /// Apply an edit to the body of a live card. The delete runs first, so a failure after it can
 /// leave the replica with the deletion only; the caller resyncs from the replica.
 pub fn apply(live: &mut LiveCard, e: &Edit) -> Result<(), Error> {
-    if e.del > 0 {
+    if e.del != 0 {
         live.delete(e.pos, e.del)?;
     }
     if !e.ins.is_empty() {
