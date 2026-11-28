@@ -172,7 +172,7 @@ async fn live_card_cursor_follows_a_pulled_remote_insert() {
     let mut a = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut b = LiveCard::open(c.clone(), &id).await.unwrap();
     let at_end = a.cursor(2).unwrap();
-    b.insert(0, "a");
+    b.insert(0, "a").unwrap();
     b.push().await.unwrap();
     a.pull().await.unwrap();
     assert_eq!((a.body().as_str(), a.cursor_pos(&at_end)), ("aaa", Some(3)));

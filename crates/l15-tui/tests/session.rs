@@ -422,7 +422,11 @@ async fn out_of_range_edit_reports_and_resyncs_instead_of_panicking() {
         Op::Delete { pos: 3, len: 99 },
     ] {
         // Editor and live body disagree: the editor thinks it has more text.
-        s.app.editor.as_mut().unwrap().remote_update("hello, stale");
+        s.app
+            .editor
+            .as_mut()
+            .unwrap()
+            .remote_update("hello, stale", None);
         s.app.status.clear();
         s.run(Cmd::Edit(op)).await;
         assert!(s.app.status.contains("edit failed"), "{}", s.app.status);

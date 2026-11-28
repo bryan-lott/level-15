@@ -133,7 +133,7 @@ impl Session {
                             // The editor drifted from the live body: show what is really there.
                             let body = live.body();
                             if let Some(ed) = self.app.editor.as_mut() {
-                                ed.remote_update(&body);
+                                ed.remote_update(&body, None);
                             }
                         }
                     }
