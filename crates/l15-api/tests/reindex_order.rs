@@ -74,6 +74,7 @@ impl Store for Gated {
 
 async fn post_update(app: &axum::Router, id: &str, bytes: Vec<u8>) {
     let req = Request::post(format!("/cards/{id}/updates"))
+        .header("content-type", "application/octet-stream")
         .body(Body::from(bytes))
         .unwrap();
     assert_eq!(send(app, req).await.0, StatusCode::NO_CONTENT);

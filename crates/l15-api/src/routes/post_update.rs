@@ -3,14 +3,25 @@ use crate::{ApiError, AppState, load_card};
 use axum::{
     body::Bytes,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
 };
 
 pub async fn handler(
     State(st): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
+    // Only octet-stream: a web page can't send it cross-origin without a CORS preflight.
+    let octet = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/octet-stream"));
+    if !octet {
+        return Err(ApiError::UnsupportedMediaType);
+    }
+
     // Empty body is bad
     if body.is_empty() {
         return Err(ApiError::BadRequest("empty update".into()));

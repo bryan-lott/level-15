@@ -41,7 +41,8 @@ async fn main() -> Result<()> {
     let bind = listener.local_addr()?;
     eprintln!("level-15 API on http://{bind} (store: {})", store.name());
     let author = env("L15_AUTHOR", l15_api::DEFAULT_AUTHOR);
-    axum::serve(listener, l15_api::app_with_author(store, &author).await).await?;
+    let app = l15_api::loopback_only(l15_api::app_with_author(store, &author).await, bind.port());
+    axum::serve(listener, app).await?;
     Ok(())
 }
 
