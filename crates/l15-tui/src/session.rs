@@ -4,6 +4,7 @@ use l15_client::{Change, Client, LiveCard};
 use std::time::{Duration, Instant};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
+pub const QUIT_CONFIRM: Duration = Duration::from_secs(3);
 const LIST_LIMIT: usize = 50;
 
 pub struct Session {
@@ -12,6 +13,10 @@ pub struct Session {
     live: Option<LiveCard>,
     /// When the pending local edits should be pushed.
     push_at: Option<Instant>,
+    /// How long after a failed-flush `Cmd::Quit` a second one force-quits.
+    pub quit_confirm: Duration,
+    /// When the last `Cmd::Quit` was refused because its flush failed.
+    quit_refused_at: Option<Instant>,
 }
 
 impl Session {
@@ -21,6 +26,8 @@ impl Session {
             app: App::default(),
             live: None,
             push_at: None,
+            quit_confirm: QUIT_CONFIRM,
+            quit_refused_at: None,
         }
     }
 
@@ -59,15 +66,23 @@ impl Session {
         }
     }
 
-    async fn open(&mut self, id: &str) {
-        self.flush().await;
+    /// Open card `id`. Returns false (current card kept, error shown) if the current card's
+    /// edits could not be pushed or the new card could not be opened.
+    async fn open(&mut self, id: &str) -> bool {
+        if !self.flush().await {
+            return false;
+        }
         match LiveCard::open(self.client.clone(), id).await {
             Ok(live) => {
                 self.app.open(Editor::new(id, &live.title(), &live.body()));
                 self.live = Some(live);
                 self.refresh_backlinks().await;
+                true
             }
-            Err(e) => self.app.status = format!("open failed: {e}"),
+            Err(e) => {
+                self.app.status = format!("open failed: {e}");
+                false
+            }
         }
     }
 
@@ -75,48 +90,94 @@ impl Session {
     pub async fn run(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Quit => {
-                self.flush().await;
-                return false;
+                if self.flush().await {
+                    return false;
+                }
+                // Unpushed edits would be lost: only a second Ctrl-Q in time forces the exit.
+                if self
+                    .quit_refused_at
+                    .is_some_and(|t| t.elapsed() < self.quit_confirm)
+                {
+                    return false;
+                }
+                self.quit_refused_at = Some(Instant::now());
+                self.app.status = format!(
+                    "{}; Ctrl-Q again within {}s to quit and lose them",
+                    self.app.status,
+                    self.quit_confirm.as_secs()
+                );
             }
             Cmd::Search(_) => self.refresh_list().await,
-            Cmd::Open(id) => self.open(&id).await,
+            Cmd::Open(id) => {
+                self.open(&id).await;
+            }
             Cmd::New => match self.client.create("Untitled", "").await {
                 Ok(id) => {
-                    self.open(&id).await;
-                    self.app.begin_title(true);
+                    if self.open(&id).await {
+                        self.app.begin_title(true);
+                    }
                     self.refresh_list().await;
                 }
                 Err(e) => self.app.status = format!("create failed: {e}"),
             },
             Cmd::Edit(op) => {
                 if let Some(live) = self.live.as_mut() {
-                    match op {
+                    let res = match op {
                         Op::Insert { pos, text } => live.insert(pos, &text),
                         Op::Delete { pos, len } => live.delete(pos, len),
+                    };
+                    match res {
+                        Ok(()) => self.push_at = Some(Instant::now() + DEBOUNCE),
+                        Err(e) => {
+                            self.app.status = format!("edit failed: {e}");
+                            // The editor drifted from the live body: show what is really there.
+                            let body = live.body();
+                            if let Some(ed) = self.app.editor.as_mut() {
+                                ed.remote_update(&body);
+                            }
+                        }
                     }
-                    self.push_at = Some(Instant::now() + DEBOUNCE);
                 }
             }
             Cmd::SetTitle(t) => {
                 if let Some(live) = self.live.as_mut() {
-                    live.set_title(&t);
-                    self.push_at = Some(Instant::now() + DEBOUNCE);
+                    match live.set_title(&t) {
+                        Ok(()) => self.push_at = Some(Instant::now() + DEBOUNCE),
+                        Err(e) => self.app.status = format!("title failed: {e}"),
+                    }
                 }
             }
-            Cmd::Flush => self.flush().await,
+            Cmd::Flush => {
+                self.flush().await;
+            }
         }
         true
     }
 
-    /// Push pending local edits now.
-    pub async fn flush(&mut self) {
+    /// Push pending local edits now. Returns false if the push failed (a retry is scheduled).
+    pub async fn flush(&mut self) -> bool {
         self.push_at = None;
-        if let Some(live) = self.live.as_mut()
-            && let Err(e) = live.push().await
-        {
-            self.app.status = format!("push failed: {e}");
-            // Retry later rather than lose the edit.
-            self.push_at = Some(Instant::now() + DEBOUNCE * 5);
+        let Some(live) = self.live.as_mut() else {
+            return true;
+        };
+        if live.title().trim().is_empty() {
+            // Never push an empty title. A title being typed keeps showing as typed.
+            if let Err(e) = live.set_title("Untitled") {
+                self.app.status = format!("title failed: {e}");
+            } else if self.app.focus != Focus::Title
+                && let Some(ed) = self.app.editor.as_mut()
+            {
+                ed.title = "Untitled".into();
+            }
+        }
+        match live.push().await {
+            Ok(_) => true,
+            Err(e) => {
+                self.app.status = format!("push failed: {e}");
+                // Retry later rather than lose the edit.
+                self.push_at = Some(Instant::now() + DEBOUNCE * 5);
+                false
+            }
         }
     }
 

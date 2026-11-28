@@ -38,18 +38,24 @@ impl LiveCard {
     }
 
     /// Replace the title (local until `push`).
-    pub fn set_title(&mut self, s: &str) {
-        self.card.set_title(s).expect("set_title");
+    pub fn set_title(&mut self, s: &str) -> Result<(), Error> {
+        self.card
+            .set_title(s)
+            .map_err(|e| Error::Decode(format!("{e:#}")))
     }
 
-    /// Insert into the body at `pos` (Unicode chars). Panics if `pos` is past the end.
-    pub fn insert(&mut self, pos: usize, s: &str) {
-        self.card.insert(pos, s).expect("insert position in range");
+    /// Insert into the body at `pos` (Unicode chars). Errors if `pos` is past the end.
+    pub fn insert(&mut self, pos: usize, s: &str) -> Result<(), Error> {
+        self.card
+            .insert(pos, s)
+            .map_err(|e| Error::Decode(format!("{e:#}")))
     }
 
-    /// Delete `len` chars of the body at `pos`. Panics if the range is out of bounds.
-    pub fn delete(&mut self, pos: usize, len: usize) {
-        self.card.delete(pos, len).expect("delete range in bounds");
+    /// Delete `len` chars of the body at `pos`. Errors if the range is out of bounds.
+    pub fn delete(&mut self, pos: usize, len: usize) -> Result<(), Error> {
+        self.card
+            .delete(pos, len)
+            .map_err(|e| Error::Decode(format!("{e:#}")))
     }
 
     /// Post the ops made since the last push. Returns false (and sends nothing) if none.

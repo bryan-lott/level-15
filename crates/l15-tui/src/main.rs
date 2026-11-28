@@ -81,11 +81,17 @@ async fn run(session: &mut Session, client: &Client) -> Result<()> {
                     }
                 }
                 Some(Ok(_)) => {}
-                Some(Err(e)) => return Err(e.into()),
-                None => return Ok(()),
+                Some(Err(e)) => {
+                    session.flush().await;
+                    return Err(e.into());
+                }
+                None => {
+                    session.flush().await;
+                    return Ok(());
+                }
             },
             Some(change) = changes.next() => session.on_change(&change).await,
-            _ = due => session.flush().await,
+            _ = due => { session.flush().await; }
         }
     }
 }

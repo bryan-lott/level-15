@@ -236,7 +236,8 @@ mod tests {
     #[test]
     fn card_links_reads_the_body() {
         let mut c = Card::new(1);
-        c.insert(0, "see [[a]] and `[[code]]` then [[b|B]]").unwrap();
+        c.insert(0, "see [[a]] and `[[code]]` then [[b|B]]")
+            .unwrap();
         assert_eq!(c.links(), ["a", "b"]);
     }
 
