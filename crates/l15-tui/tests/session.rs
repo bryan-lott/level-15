@@ -107,6 +107,74 @@ async fn resync_and_reconnect_repull_open_card_and_list() {
         assert!(s.app.list.hits.iter().any(|h| h.id == fresh), "{gap:?}");
     }
 }
+/// Apply `edit` to a fresh replica of card `id` and post it, as another writer would.
+async fn remote_edit(api: &Client, id: &str, edit: impl FnOnce(&mut l15_core::Card)) {
+    let mut remote = l15_core::Card::from_updates(99, &[api.snapshot(id).await.unwrap()]).unwrap();
+    let v = remote.version();
+    edit(&mut remote);
+    api.post_update(id, &remote.export_since(&v).unwrap())
+        .await
+        .unwrap();
+}
+
+/// Open a card with `body`, put the cursor at `cursor`, apply a remote edit, and return the
+/// merged body and the cursor afterwards.
+async fn cursor_after_remote(
+    body: &str,
+    cursor: usize,
+    edit: impl FnOnce(&mut l15_core::Card),
+) -> (String, usize) {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let id = api.create("C", body).await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(id.clone())).await;
+    s.app.editor.as_mut().unwrap().cursor = cursor;
+    remote_edit(&api, &id, edit).await;
+    s.on_change(&Change::CardChanged(id)).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    (ed.body(), ed.cursor)
+}
+
+#[tokio::test]
+async fn cursor_follows_its_char_through_remote_insert_among_repeats() {
+    // "aa|" + remote "a" at 0: a prefix/suffix diff can't tell where the "a" went.
+    let got = cursor_after_remote("aa", 2, |c| c.insert(0, "a").unwrap()).await;
+    assert_eq!(got, ("aaa".to_string(), 3));
+    // Same with the cursor in the middle: "a|a" -> "aa|a".
+    let got = cursor_after_remote("aa", 1, |c| c.insert(0, "a").unwrap()).await;
+    assert_eq!(got, ("aaa".to_string(), 2));
+    // An insert exactly at the cursor stays after it: "ab|c" + "X" at 2 -> "ab|Xc".
+    let got = cursor_after_remote("abc", 2, |c| c.insert(2, "X").unwrap()).await;
+    assert_eq!(got, ("abXc".to_string(), 2));
+    // At the end, a remote append lands after the cursor: "ab|" -> "ab|X".
+    let got = cursor_after_remote("ab", 2, |c| c.insert(2, "X").unwrap()).await;
+    assert_eq!(got, ("abX".to_string(), 2));
+}
+
+#[tokio::test]
+async fn cursor_inside_remote_delete_collapses_to_the_deletion_point() {
+    // "ab|cd|ef" style: delete "bcde" around a cursor at 3 -> "a|f".
+    let got = cursor_after_remote("abcdef", 3, |c| c.delete(1, 4).unwrap()).await;
+    assert_eq!(got, ("af".to_string(), 1));
+    // Repeated chars: "xx|xx", remote deletes the first two -> "|xx".
+    let got = cursor_after_remote("xxxx", 2, |c| c.delete(0, 2).unwrap()).await;
+    assert_eq!(got, ("xx".to_string(), 0));
+    // Delete of everything leaves the cursor at 0.
+    let got = cursor_after_remote("abc", 2, |c| c.delete(0, 3).unwrap()).await;
+    assert_eq!(got, (String::new(), 0));
+}
+
+#[tokio::test]
+async fn cursor_counts_chars_across_multibyte_remote_edits() {
+    // "é|é" + "日本" at 0 -> "日本é|é" (cursor in chars, not bytes).
+    let got = cursor_after_remote("éé", 1, |c| c.insert(0, "日本").unwrap()).await;
+    assert_eq!(got, ("日本éé".to_string(), 3));
+    // "🙂🙂|🙂" minus the first emoji -> "🙂|🙂".
+    let got = cursor_after_remote("🙂🙂🙂", 2, |c| c.delete(0, 1).unwrap()).await;
+    assert_eq!(got, ("🙂🙂".to_string(), 1));
+}
+
 fn key(c: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
     crossterm::event::KeyEvent::from(c)
 }

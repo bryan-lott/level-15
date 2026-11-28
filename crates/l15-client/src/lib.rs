@@ -3,4 +3,5 @@ mod client;
 mod live;
 
 pub use client::{CardView, Change, Client, Error, SearchHit};
+pub use l15_core::BodyCursor;
 pub use live::LiveCard;
