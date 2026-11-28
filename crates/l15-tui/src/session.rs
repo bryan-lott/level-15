@@ -185,12 +185,19 @@ impl Session {
     /// or reconnect re-pulls the open card even if no event names it.
     pub async fn on_change(&mut self, change: &Change) {
         if let Some(live) = self.live.as_mut() {
+            // Pin the cursor to its logical spot before merging, then resolve it after.
+            let cursor = self
+                .app
+                .editor
+                .as_ref()
+                .and_then(|ed| live.cursor(ed.cursor));
             match live.apply(change).await {
                 Ok(true) => {
                     let (body, title) = (live.body(), live.title());
+                    let pos = cursor.and_then(|c| live.cursor_pos(&c));
                     let titling = self.app.focus == Focus::Title;
                     if let Some(ed) = self.app.editor.as_mut() {
-                        ed.remote_update(&body);
+                        ed.remote_update(&body, pos);
                         if !titling {
                             ed.remote_title(&title);
                         }

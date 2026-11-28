@@ -1,4 +1,4 @@
-//! Terminal-free UI state: list, selection, editor buffer, cursor mapping, key handling.
+//! Terminal-free UI state: list, selection, editor buffer, key handling.
 //! `App::handle_key` turns keys into `Cmd`s; the runtime in `main.rs` performs them.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use l15_client::SearchHit;
@@ -31,33 +31,6 @@ pub enum Focus {
     Editor,
     /// Single-line title edit of the open card (Ctrl-T, or right after Ctrl-N).
     Title,
-}
-
-/// Where `cursor` (a char index into `old`) lands after `old` became `new` through a remote
-/// edit. The change is found as the region between the common prefix and common suffix. A
-/// cursor before it stays; one after it shifts by the length difference; one inside it keeps
-/// its offset, clamped to the replacement. An insertion exactly at the cursor leaves the
-/// cursor before the inserted text. (Limitation: with repeated characters the diff cannot
-/// tell which of several equivalent positions was edited.)
-pub fn map_cursor(old: &[char], new: &[char], cursor: usize) -> usize {
-    let p = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let max_s = old.len().min(new.len()) - p;
-    let s = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take(max_s)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let old_end = old.len() - s;
-    let new_end = new.len() - s;
-    if cursor <= p {
-        cursor
-    } else if cursor >= old_end {
-        cursor + new_end - old_end
-    } else {
-        p + (cursor - p).min(new_end - p)
-    }
 }
 
 #[derive(Debug, Default)]
@@ -192,11 +165,12 @@ impl Editor {
     pub fn remote_title(&mut self, title: &str) {
         self.title = title.into();
     }
-    /// Adopt the body after a remote edit was merged, keeping the cursor on its logical spot.
-    pub fn remote_update(&mut self, new_body: &str) {
-        let new: Vec<char> = new_body.chars().collect();
-        self.cursor = map_cursor(&self.text, &new, self.cursor);
-        self.text = new;
+    /// Adopt the body after a remote edit was merged. `cursor` is where the cursor's stable
+    /// position now resolves (`LiveCard::cursor_pos`); without one the old index is kept.
+    /// Either way it is clamped to the new body.
+    pub fn remote_update(&mut self, new_body: &str, cursor: Option<usize>) {
+        self.text = new_body.chars().collect();
+        self.cursor = cursor.unwrap_or(self.cursor).min(self.text.len());
     }
 }
 
@@ -407,10 +381,6 @@ mod tests {
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
     }
-    fn chars(s: &str) -> Vec<char> {
-        s.chars().collect()
-    }
-
     #[test]
     fn title_edit_keys() {
         let mut app = App::default();
@@ -451,32 +421,19 @@ mod tests {
     }
 
     #[test]
-    fn map_cursor_cases() {
-        // Insert before the cursor shifts it.
-        assert_eq!(map_cursor(&chars("hello"), &chars("XXhello"), 3), 5);
-        // Insert after the cursor leaves it.
-        assert_eq!(map_cursor(&chars("hello"), &chars("helloXX"), 3), 3);
-        // Insert exactly at the cursor: cursor stays before it.
-        assert_eq!(map_cursor(&chars("ab"), &chars("aXb"), 1), 1);
-        // Delete before the cursor shifts it back.
-        assert_eq!(map_cursor(&chars("abcdef"), &chars("def"), 5), 2);
-        // Cursor inside deleted text collapses to the deletion point.
-        assert_eq!(map_cursor(&chars("abcdef"), &chars("af"), 3), 1);
-        // Cursor inside a replaced region keeps offset, clamped.
-        assert_eq!(map_cursor(&chars("abXYZf"), &chars("abQf"), 5), 3);
-        // No change.
-        assert_eq!(map_cursor(&chars("same"), &chars("same"), 2), 2);
-        // Unicode counts chars, not bytes.
-        assert_eq!(map_cursor(&chars("é→x"), &chars("ñé→x"), 2), 3);
-    }
-
-    #[test]
-    fn remote_update_keeps_cursor_on_logical_position() {
+    fn remote_update_takes_the_resolved_cursor_clamped() {
         let mut ed = Editor::new("a", "A", "hello world");
-        ed.cursor = 8; // inside "world"
-        ed.remote_update("well, hello world");
-        assert_eq!(ed.cursor, 14);
-        assert_eq!(&ed.body()[ed.cursor..], "rld");
+        ed.cursor = 8;
+        ed.remote_update("well, hello world", Some(14));
+        assert_eq!((ed.body().as_str(), ed.cursor), ("well, hello world", 14));
+        // No resolved cursor: the old index stays, clamped to the shorter body.
+        ed.remote_update("well", None);
+        assert_eq!(ed.cursor, 4);
+        ed.cursor = 2;
+        ed.remote_update("wel", None);
+        assert_eq!(ed.cursor, 2);
+        ed.remote_update("w", Some(3));
+        assert_eq!(ed.cursor, 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! `LiveCard`: a local Loro replica of one card, synced through the API.
 use crate::{Change, Client, Error};
-use l15_core::Card;
+use l15_core::{BodyCursor, Card};
 use loro::VersionVector;
 
 pub struct LiveCard {
@@ -56,6 +56,17 @@ impl LiveCard {
         self.card
             .delete(pos, len)
             .map_err(|e| Error::Decode(format!("{e:#}")))
+    }
+
+    /// A stable body position for char index `pos`; resolve it with [`LiveCard::cursor_pos`]
+    /// after a pull to find where that spot moved.
+    pub fn cursor(&self, pos: usize) -> Option<BodyCursor> {
+        self.card.body_cursor(pos)
+    }
+
+    /// The current char index of a [`LiveCard::cursor`].
+    pub fn cursor_pos(&self, c: &BodyCursor) -> Option<usize> {
+        self.card.cursor_pos(c)
     }
 
     /// Post the ops made since the last push. Returns false (and sends nothing) if none.

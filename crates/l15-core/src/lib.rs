@@ -1,11 +1,19 @@
 //! Core types for level-15.
 //!
-//! A [`Card`] is a Loro CRDT document holding two texts, `"title"` and `"body"` (Markdown).
+//! A [`Card`] is a Loro CRDT document: the body is the text `"body"` (Markdown), the title the
+//! last-writer-wins value `"title"` in the map `"meta"` (older cards: the text `"title"`).
 //! Every local edit is committed immediately, so [`Card::export_since`] always includes it.
+//! [`Card::body_cursor`] gives body positions that survive merges (for editors).
 //! [`links`] extracts the `[[wiki-link]]` card ids a body refers to (used for backlinks).
 
 use anyhow::Result;
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::cursor::{Cursor, Side};
+use loro::{ExportMode, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
+
+/// A stable position in a card's body; see [`Card::body_cursor`]. Wraps a Loro cursor
+/// anchored just after a char, or `None` for the start of the body.
+#[derive(Debug, Clone)]
+pub struct BodyCursor(Option<Cursor>);
 
 pub struct Card {
     doc: LoroDoc,
@@ -28,19 +36,23 @@ impl Card {
         Ok(c)
     }
 
+    /// The `"title"` value of the `"meta"` map; cards written before it existed fall back to
+    /// their legacy root text `"title"`.
     pub fn title(&self) -> String {
-        self.doc.get_text("title").to_string()
+        match self.doc.get_map("meta").get("title") {
+            Some(ValueOrContainer::Value(LoroValue::String(s))) => s.to_string(),
+            _ => self.doc.get_text("title").to_string(),
+        }
     }
 
     pub fn body(&self) -> String {
         self.doc.get_text("body").to_string()
     }
 
-    /// Replace the whole title.
+    /// Replace the whole title. Last writer wins: concurrent renames converge to one of them
+    /// (a text CRDT would keep both inserts). Setting it migrates a legacy card.
     pub fn set_title(&mut self, s: &str) -> Result<()> {
-        let t = self.doc.get_text("title");
-        t.delete(0, t.len_unicode())?;
-        t.insert(0, s)?;
+        self.doc.get_map("meta").insert("title", s)?;
         self.doc.commit();
         Ok(())
     }
@@ -57,6 +69,30 @@ impl Card {
         self.doc.get_text("body").delete(pos, len)?;
         self.doc.commit();
         Ok(())
+    }
+
+    /// A stable body position for char index `pos` that follows its logical spot through
+    /// merged edits (see [`Card::cursor_pos`]). It sticks to the char before it, so text
+    /// inserted exactly there lands after the cursor; at 0 it stays at the start.
+    pub fn body_cursor(&self, pos: usize) -> Option<BodyCursor> {
+        match pos.checked_sub(1) {
+            Some(before) => self
+                .doc
+                .get_text("body")
+                .get_cursor(before, Side::Right)
+                .map(|c| BodyCursor(Some(c))),
+            None => Some(BodyCursor(None)),
+        }
+    }
+
+    /// The current char index of a [`Card::body_cursor`]; if its char was deleted, where it
+    /// was. `None` if the cursor is not from this card.
+    pub fn cursor_pos(&self, c: &BodyCursor) -> Option<usize> {
+        let Some(c) = &c.0 else { return Some(0) };
+        let at = self.doc.get_cursor_pos(c).ok()?.current;
+        // A live anchor reports the char's index and the side of it the cursor is on.
+        let pos = at.pos + usize::from(at.side == Side::Right);
+        Some(pos.min(self.doc.get_text("body").len_unicode()))
     }
 
     pub fn version(&self) -> VersionVector {
@@ -231,6 +267,89 @@ mod tests {
         c.delete(5, 6).unwrap();
         assert_eq!(c.body(), "héllo");
         assert_eq!(c.links(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn concurrent_set_title_is_last_writer_wins() {
+        let mut a = Card::new(1);
+        a.set_title("Old").unwrap();
+        let mut b = Card::from_updates(2, &[a.snapshot().unwrap()]).unwrap();
+        a.set_title("A").unwrap();
+        b.set_title("B").unwrap();
+        sync(&a, &mut b);
+        sync(&b, &mut a);
+        assert_eq!(a.title(), b.title());
+        assert!(["A", "B"].contains(&a.title().as_str()), "{}", a.title());
+    }
+
+    /// A card written before titles moved to the map: the title is the root text "title".
+    fn legacy_card(title: &str) -> Vec<u8> {
+        let doc = LoroDoc::new();
+        doc.set_peer_id(7).unwrap();
+        doc.get_text("title").insert(0, title).unwrap();
+        doc.get_text("body").insert(0, "old body").unwrap();
+        doc.commit();
+        doc.export(ExportMode::Snapshot).unwrap()
+    }
+
+    #[test]
+    fn legacy_text_title_loads_and_migrates_on_set() {
+        let mut c = Card::from_updates(1, &[legacy_card("Legacy")]).unwrap();
+        assert_eq!((c.title(), c.body()), ("Legacy".into(), "old body".into()));
+        c.set_title("New").unwrap();
+        assert_eq!(c.title(), "New");
+        // The migrated title survives a round trip, and concurrent renames of a legacy card
+        // still converge to one of them.
+        let r = Card::from_updates(2, &[c.snapshot().unwrap()]).unwrap();
+        assert_eq!(r.title(), "New");
+        let mut a = Card::from_updates(3, &[legacy_card("Old")]).unwrap();
+        let mut b = Card::from_updates(4, &[legacy_card("Old")]).unwrap();
+        a.set_title("A").unwrap();
+        b.set_title("B").unwrap();
+        sync(&a, &mut b);
+        sync(&b, &mut a);
+        assert_eq!(a.title(), b.title());
+        assert!(["A", "B"].contains(&a.title().as_str()), "{}", a.title());
+    }
+
+    #[test]
+    fn body_cursor_follows_its_logical_position() {
+        let mut a = Card::new(1);
+        a.insert(0, "aa").unwrap();
+        let mut b = Card::from_updates(2, &[a.snapshot().unwrap()]).unwrap();
+        let (start, mid, end) = (
+            a.body_cursor(0).unwrap(),
+            a.body_cursor(1).unwrap(),
+            a.body_cursor(2).unwrap(),
+        );
+        assert_eq!(
+            [&start, &mid, &end].map(|c| a.cursor_pos(c)),
+            [Some(0), Some(1), Some(2)]
+        );
+        b.insert(0, "a").unwrap(); // remote insert at the start, among repeated chars
+        sync(&b, &mut a);
+        assert_eq!(
+            [&start, &mid, &end].map(|c| a.cursor_pos(c)),
+            [Some(0), Some(2), Some(3)]
+        );
+        // An insert exactly at a cursor lands after it, also at the end.
+        a.insert(3, "Z").unwrap();
+        a.insert(2, "Y").unwrap();
+        assert_eq!(a.body(), "aaYaZ");
+        assert_eq!([&mid, &end].map(|c| a.cursor_pos(c)), [Some(2), Some(4)]);
+        // Deleting the anchor collapses to where it was.
+        a.delete(1, 3).unwrap();
+        assert_eq!(a.body(), "aZ");
+        assert_eq!([&mid, &end].map(|c| a.cursor_pos(c)), [Some(1), Some(1)]);
+        // Multi-byte chars count once; a past-the-end position clamps to the end.
+        let mut m = Card::new(3);
+        m.insert(0, "日本🙂").unwrap();
+        let c = m.body_cursor(2).unwrap();
+        m.insert(0, "é").unwrap();
+        assert_eq!(m.cursor_pos(&c), Some(3));
+        assert_eq!(m.cursor_pos(&m.body_cursor(99).unwrap()), Some(4));
+        // A cursor from another card's body does not resolve here.
+        assert_eq!(Card::new(4).cursor_pos(&c), None);
     }
 
     #[test]
