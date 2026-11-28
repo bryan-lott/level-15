@@ -312,6 +312,12 @@ mod tests {
     #[test]
     fn debug_redacts_password() {
         let c = Credentials::new("app", "hunter2");
-        assert!(!format!("{c:?}").contains("hunter2"));
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        // Still useful for debugging: says who, and that a password is set.
+        assert!(
+            shown.contains("app") && shown.contains("<redacted>"),
+            "{shown}"
+        );
     }
 }

@@ -25,5 +25,7 @@ async fn surreal_passes_contract() {
     };
     let creds = Credentials::from_env().expect("L15_SURREAL_USER and L15_SURREAL_PASS(_FILE)");
     let s = || async { Arc::new(Surr::connect(&addr, &creds).await.unwrap()) as Arc<dyn Store> };
-    check(contract::run(s().await, s().await, s().await).await);
+    let probe = s().await;
+    assert_eq!(probe.name(), "surreal");
+    check(contract::run(probe, s().await, s().await).await);
 }
