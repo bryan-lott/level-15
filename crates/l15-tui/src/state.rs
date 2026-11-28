@@ -540,4 +540,277 @@ mod tests {
         assert_eq!(app.handle_key(ctrl('q')), vec![Cmd::Quit]);
         assert_eq!(app.editor.as_ref().unwrap().body(), "");
     }
+
+    fn open_at(body: &str, cursor: usize) -> App {
+        let mut app = App::default();
+        app.open(Editor::new("a", "A", body));
+        app.editor.as_mut().unwrap().cursor = cursor;
+        app
+    }
+    fn cursor(app: &App) -> usize {
+        app.editor.as_ref().unwrap().cursor
+    }
+    fn body(app: &App) -> String {
+        app.editor.as_ref().unwrap().body()
+    }
+    fn press(app: &mut App, c: KeyCode) -> Vec<Cmd> {
+        app.handle_key(k(c))
+    }
+
+    #[test]
+    fn editor_left_right_clamp_and_count_chars() {
+        let mut app = open_at("aéb", 0);
+        assert!(press(&mut app, KeyCode::Left).is_empty());
+        assert_eq!(cursor(&app), 0);
+        for want in [1, 2, 3, 3] {
+            assert!(press(&mut app, KeyCode::Right).is_empty());
+            assert_eq!(cursor(&app), want);
+        }
+        for want in [2, 1, 0] {
+            press(&mut app, KeyCode::Left);
+            assert_eq!(cursor(&app), want);
+        }
+        // Empty body: nowhere to go.
+        let mut empty = open_at("", 0);
+        press(&mut empty, KeyCode::Right);
+        assert_eq!(cursor(&empty), 0);
+    }
+
+    #[test]
+    fn editor_delete_removes_char_under_cursor() {
+        let mut app = open_at("aéb", 1);
+        assert_eq!(
+            press(&mut app, KeyCode::Delete),
+            vec![Cmd::Edit(Op::Delete { pos: 1, len: 1 })]
+        );
+        assert_eq!((body(&app).as_str(), cursor(&app)), ("ab", 1));
+        // Delete the last char, then at end of text: nothing happens.
+        assert_eq!(
+            press(&mut app, KeyCode::Delete),
+            vec![Cmd::Edit(Op::Delete { pos: 1, len: 1 })]
+        );
+        assert_eq!(body(&app), "a");
+        assert!(press(&mut app, KeyCode::Delete).is_empty());
+        assert_eq!((body(&app).as_str(), cursor(&app)), ("a", 1));
+        // Delete at the start of a non-empty body.
+        let mut app = open_at("xy", 0);
+        assert_eq!(
+            press(&mut app, KeyCode::Delete),
+            vec![Cmd::Edit(Op::Delete { pos: 0, len: 1 })]
+        );
+        assert_eq!(body(&app), "y");
+        // Delete joins lines.
+        let mut app = open_at("a\nb", 1);
+        press(&mut app, KeyCode::Delete);
+        assert_eq!(body(&app), "ab");
+    }
+
+    #[test]
+    fn editor_enter_inserts_newline() {
+        let mut app = open_at("ab", 1);
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            vec![Cmd::Edit(Op::Insert {
+                pos: 1,
+                text: "\n".into()
+            })]
+        );
+        assert_eq!((body(&app).as_str(), cursor(&app)), ("a\nb", 2));
+    }
+
+    #[test]
+    fn editor_home_end_work_per_line() {
+        let mut app = open_at("ab\n\ncde", 7);
+        assert!(press(&mut app, KeyCode::Home).is_empty());
+        assert_eq!(cursor(&app), 4);
+        assert!(press(&mut app, KeyCode::End).is_empty());
+        assert_eq!(cursor(&app), 7);
+        // Empty line: both stay put.
+        app.editor.as_mut().unwrap().cursor = 3;
+        press(&mut app, KeyCode::Home);
+        assert_eq!(cursor(&app), 3);
+        press(&mut app, KeyCode::End);
+        assert_eq!(cursor(&app), 3);
+        // First line.
+        app.editor.as_mut().unwrap().cursor = 1;
+        press(&mut app, KeyCode::Home);
+        assert_eq!(cursor(&app), 0);
+        press(&mut app, KeyCode::End);
+        assert_eq!(cursor(&app), 2);
+    }
+
+    #[test]
+    fn editor_up_keeps_column_and_clamps_to_short_lines() {
+        // Lines: "abcd" (0..4), "x" (5), "efgh" (7..11), "" at 12.
+        let mut app = open_at("abcd\nx\nefgh\n", 10);
+        assert!(press(&mut app, KeyCode::Up).is_empty());
+        assert_eq!(cursor(&app), 6); // col 3 clamped to end of "x"
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 1); // col 1 of "abcd"
+        // First line: up does nothing.
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 1);
+        // Column is kept when the previous line is long enough.
+        let mut app = open_at("abcdef\nxyz", 9);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 2);
+        // From column 0 to an empty previous line, and from the line after it.
+        let mut app = open_at("\nab", 1);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 0);
+        let mut app = open_at("ab\n\ncd", 4);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 3);
+        // Previous line ends exactly at the column.
+        let mut app = open_at("ab\ncdef", 6);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 2);
+        // Multi-byte chars count as one column each.
+        let mut app = open_at("éé\nüüü", 5);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(cursor(&app), 2);
+    }
+
+    #[test]
+    fn editor_down_keeps_column_and_clamps_to_short_lines() {
+        let mut app = open_at("abcd\nx\nefgh", 3);
+        assert!(press(&mut app, KeyCode::Down).is_empty());
+        assert_eq!(cursor(&app), 6);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(cursor(&app), 8);
+        // Last line: down does nothing.
+        press(&mut app, KeyCode::Down);
+        assert_eq!(cursor(&app), 8);
+        // Onto an empty last line.
+        let mut app = open_at("ab\n", 1);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(cursor(&app), 3);
+        // Onto the final line with no trailing newline: column kept, clamped at the end.
+        let mut app = open_at("abcd\nef", 3);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(cursor(&app), 7);
+        let mut app = open_at("ab\ncdef", 1);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(cursor(&app), 4);
+        // Multi-byte.
+        let mut app = open_at("üüü\néé", 2);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(cursor(&app), 6);
+        // Empty document.
+        let mut empty = open_at("", 0);
+        press(&mut empty, KeyCode::Down);
+        press(&mut empty, KeyCode::Up);
+        assert_eq!(cursor(&empty), 0);
+    }
+
+    #[test]
+    fn ctrl_chars_are_not_typed_in_any_text_focus() {
+        // Editor
+        let mut app = open_at("ab", 1);
+        assert!(app.handle_key(ctrl('x')).is_empty());
+        assert_eq!((body(&app).as_str(), cursor(&app)), ("ab", 1));
+        // Title
+        app.begin_title(false);
+        assert!(app.handle_key(ctrl('x')).is_empty());
+        assert_eq!(app.editor.as_ref().unwrap().title, "A");
+        // Search
+        let mut app = App::default();
+        app.handle_key(k(KeyCode::Char('/')));
+        assert!(app.handle_key(ctrl('x')).is_empty());
+        assert_eq!(app.list.query, "");
+    }
+
+    #[test]
+    fn ctrl_t_needs_an_open_card_in_every_focus() {
+        // No editor: Ctrl-T is not a toggle; in Search focus it must not type 't' either.
+        let mut app = App::default();
+        app.handle_key(k(KeyCode::Char('/')));
+        assert!(app.handle_key(ctrl('t')).is_empty());
+        assert_eq!(app.focus, Focus::Search);
+        assert_eq!(app.list.query, "");
+        // Title focus without a card (stale state): Ctrl-T falls through to the title handler,
+        // which drops back to the list rather than into the editor.
+        let mut stale = App {
+            focus: Focus::Title,
+            ..App::default()
+        };
+        assert!(stale.handle_key(ctrl('t')).is_empty());
+        assert_eq!(stale.focus, Focus::List);
+        // With a card it toggles Title <-> Editor.
+        let mut app = open_at("b", 0);
+        app.handle_key(ctrl('t'));
+        assert_eq!(app.focus, Focus::Title);
+        app.handle_key(ctrl('t'));
+        assert_eq!(app.focus, Focus::Editor);
+    }
+
+    #[test]
+    fn list_navigation_up_down_and_vim_keys() {
+        let mut app = App::default();
+        app.list.set_hits(vec![hit("a"), hit("b"), hit("c")]);
+        assert!(press(&mut app, KeyCode::Up).is_empty());
+        assert_eq!(app.list.selected, 0);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.list.selected, 1);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.list.selected, 2);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.list.selected, 2);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.list.selected, 1);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.list.selected, 0);
+        // Enter on an empty list opens nothing.
+        let mut empty = App::default();
+        assert!(press(&mut empty, KeyCode::Enter).is_empty());
+        assert!(press(&mut empty, KeyCode::Char('k')).is_empty());
+        assert_eq!(empty.list.selected, 0);
+    }
+
+    #[test]
+    fn search_navigation_enter_and_esc() {
+        let mut app = App::default();
+        app.list.set_hits(vec![hit("a"), hit("b"), hit("c")]);
+        app.handle_key(k(KeyCode::Char('/')));
+        assert!(press(&mut app, KeyCode::Down).is_empty());
+        assert!(press(&mut app, KeyCode::Down).is_empty());
+        assert_eq!(app.list.selected, 2);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.list.selected, 2);
+        assert!(press(&mut app, KeyCode::Up).is_empty());
+        assert_eq!(app.list.selected, 1);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.list.selected, 0);
+        assert_eq!(app.focus, Focus::Search);
+        // Arrow keys never touch the query.
+        assert_eq!(app.list.query, "");
+        press(&mut app, KeyCode::Down);
+        assert_eq!(press(&mut app, KeyCode::Enter), vec![Cmd::Open("b".into())]);
+        assert_eq!(app.focus, Focus::List);
+        // Enter with no hits: back to the list, nothing opened.
+        let mut empty = App::default();
+        empty.handle_key(k(KeyCode::Char('/')));
+        assert!(press(&mut empty, KeyCode::Enter).is_empty());
+        assert_eq!(empty.focus, Focus::List);
+        // Backspace on an empty query emits nothing.
+        empty.handle_key(k(KeyCode::Char('/')));
+        assert!(press(&mut empty, KeyCode::Backspace).is_empty());
+    }
+
+    #[test]
+    fn text_focus_without_an_editor_falls_back_to_list() {
+        let mut app = App {
+            focus: Focus::Editor,
+            ..App::default()
+        };
+        assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+        assert_eq!(app.focus, Focus::List);
+        let mut app = App {
+            focus: Focus::Title,
+            ..App::default()
+        };
+        assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+        assert_eq!(app.focus, Focus::List);
+    }
 }
