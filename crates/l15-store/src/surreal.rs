@@ -7,7 +7,7 @@ use futures::stream::{BoxStream, StreamExt};
 use surrealdb::Surreal;
 use surrealdb::engine::remote::ws::{Client, Ws};
 use surrealdb::opt::auth::Database;
-use surrealdb::types::{Bytes, SurrealValue};
+use surrealdb::types::{Action, Bytes, SurrealValue};
 
 pub struct Surr {
     db: Surreal<Client>,
@@ -29,6 +29,8 @@ const SCHEMA: &str = "
 DEFINE TABLE IF NOT EXISTS blob SCHEMALESS;
 DEFINE INDEX IF NOT EXISTS blob_card ON blob FIELDS card;
 DEFINE INDEX IF NOT EXISTS blob_bid ON blob FIELDS bid;
+DEFINE TABLE IF NOT EXISTS card SCHEMALESS;
+DEFINE INDEX IF NOT EXISTS card_name ON card FIELDS name UNIQUE;
 DEFINE TABLE IF NOT EXISTS idx SCHEMALESS;
 DEFINE INDEX IF NOT EXISTS idx_card ON idx FIELDS card UNIQUE;
 DEFINE ANALYZER IF NOT EXISTS en TOKENIZERS blank,class,punct FILTERS lowercase,ascii,snowball(english);
@@ -111,6 +113,17 @@ impl Surr {
         .map_err(|_| anyhow::anyhow!("SurrealDB sign-in failed for user {:?}", creds.username))?;
         db.use_ns("l15").use_db("l15").await?;
         db.query(SCHEMA).await?.check()?;
+        // `card` (one record per card id, written by `append`) is what `list_cards` pages over.
+        // Blobs written before it existed have no record: backfill once, when it is empty.
+        db.query(
+            "IF array::len((SELECT VALUE id FROM card LIMIT 1)) = 0 {
+                 FOR $c IN (SELECT VALUE card FROM blob GROUP BY card) {
+                     UPSERT type::record('card', $c) SET name = $c RETURN NONE;
+                 };
+             };",
+        )
+        .await?
+        .check()?;
         Ok(Surr { db })
     }
 }
@@ -121,13 +134,21 @@ impl Store for Surr {
         "surreal"
     }
     async fn reset(&self) -> Result<()> {
-        self.db.query("DELETE blob; DELETE idx;").await?.check()?;
+        self.db
+            .query("DELETE blob; DELETE card; DELETE idx;")
+            .await?
+            .check()?;
         Ok(())
     }
     async fn append(&self, card: &str, author: &str, bytes: &[u8]) -> Result<String> {
         let bid = uuid::Uuid::new_v4().simple().to_string();
         self.db
-            .query("CREATE blob CONTENT { bid: $bid, card: $card, author: $author, bytes: $bytes } RETURN NONE")
+            .query(
+                "BEGIN;
+                 UPSERT type::record('card', $card) SET name = $card RETURN NONE;
+                 CREATE blob CONTENT { bid: $bid, card: $card, author: $author, bytes: $bytes } RETURN NONE;
+                 COMMIT;",
+            )
             .bind(("bid", bid.clone()))
             .bind(("card", card.to_string()))
             .bind(("author", author.to_string()))
@@ -217,7 +238,7 @@ impl Store for Surr {
         let mut r = self
             .db
             .query(format!(
-                "SELECT card FROM blob WHERE card > $after GROUP BY card ORDER BY card LIMIT {limit}"
+                "SELECT name AS card FROM card WHERE name > $after ORDER BY name LIMIT {limit}"
             ))
             .bind(("after", after.unwrap_or("").to_string()))
             .await?;
@@ -234,15 +255,7 @@ impl Store for Surr {
             .filter_map(
                 |n: surrealdb::Result<surrealdb::Notification<serde_json::Value>>| async move {
                     match n {
-                        Ok(n) => {
-                            if format!("{:?}", n.action) != "Create" {
-                                return None;
-                            }
-                            n.data
-                                .get("card")
-                                .and_then(|c| c.as_str())
-                                .map(|c| Ok(c.to_string()))
-                        }
+                        Ok(n) => feed_item(&n.action, &n.data),
                         Err(e) => Some(Err(anyhow::anyhow!(e.to_string()))),
                     }
                 },
@@ -251,10 +264,68 @@ impl Store for Surr {
     }
 }
 
+/// What one live-query notification means for the change feed: the card id for a new blob, an
+/// error when the live query itself died or broke (so the consumer resweeps), nothing otherwise.
+fn feed_item(action: &Action, data: &serde_json::Value) -> Option<Result<String>> {
+    match action {
+        Action::Create => data
+            .get("card")
+            .and_then(|c| c.as_str())
+            .map(|c| Ok(c.to_string())),
+        Action::Killed | Action::Error => Some(Err(anyhow::anyhow!("live query {action}: {data}"))),
+        Action::Update | Action::Delete => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::HashMap;
+
+    /// Needs the dev DB (L15_SURREAL, L15_SURREAL_USER, L15_SURREAL_PASS); skipped otherwise.
+    #[tokio::test]
+    async fn list_cards_backfills_blobs_that_predate_the_card_table() {
+        let Ok(addr) = std::env::var("L15_SURREAL") else {
+            eprintln!("skipped: L15_SURREAL unset");
+            return;
+        };
+        let creds = Credentials::from_env().unwrap();
+        let id = format!("backfill-{}", uuid::Uuid::new_v4().simple());
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        s.append(&id, "t", b"x").await.unwrap();
+        s.append(&id, "t", b"y").await.unwrap();
+        // The state of a database written before `card` existed.
+        s.db.query("DELETE card").await.unwrap().check().unwrap();
+        assert!(s.list_cards(None, 1000).await.unwrap().is_empty());
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        let all = s.list_cards(None, 100_000).await.unwrap();
+        assert_eq!(all.iter().filter(|c| **c == id).count(), 1);
+        // Paging resumes strictly after the cursor.
+        let after = s.list_cards(Some(&id), 100_000).await.unwrap();
+        assert!(after.iter().all(|c| *c > id));
+    }
+
+    #[test]
+    fn feed_item_reports_created_cards_only() {
+        let d = json!({"card": "c1"});
+        assert_eq!(feed_item(&Action::Create, &d).unwrap().unwrap(), "c1");
+        assert!(feed_item(&Action::Create, &json!({})).is_none());
+        assert!(feed_item(&Action::Update, &d).is_none());
+        assert!(feed_item(&Action::Delete, &d).is_none());
+    }
+
+    #[test]
+    fn feed_item_surfaces_a_dead_live_query_as_an_error() {
+        let e = feed_item(&Action::Killed, &json!(null))
+            .unwrap()
+            .unwrap_err();
+        assert!(e.to_string().contains("KILLED"), "{e}");
+        let e = feed_item(&Action::Error, &json!("boom"))
+            .unwrap()
+            .unwrap_err();
+        assert!(e.to_string().contains("boom"), "{e}");
+    }
 
     fn look(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let m: HashMap<String, String> = pairs

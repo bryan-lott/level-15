@@ -21,3 +21,4 @@ axum = "0.8"
 async-trait.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tokio = { workspace = true, features = ["test-util"] }
