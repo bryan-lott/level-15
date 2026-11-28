@@ -12,7 +12,7 @@ cargo run --quiet --package l15-mcp --bin l15-mcp
 
 - `L15_API_URL`: API base URL; defaults to `http://127.0.0.1:7415`. The MCP rejects non-local hosts, HTTPS URLs, and URLs with credentials or path prefixes.
 
-The MCP does not send `x-l15-author` or treat a client-supplied name as identity. Until the API has a server-controlled author setting, writes use its default author (`anonymous`).
+The MCP does not send `x-l15-author` or treat a client-supplied name as identity: the API server records every write under its own author (`operator` by default, set by the server's `L15_AUTHOR`). The MCP ignores `HTTP_PROXY`/`ALL_PROXY`, never follows redirects, times out requests after 15 s, and refuses API responses over 1 MiB. It validates `L15_API_URL` at startup and exits non-zero if it is not plain HTTP to a loopback address (`localhost` must resolve only to loopback).
 
 Example generic MCP client configuration:
 
@@ -39,4 +39,4 @@ Build the executable first and replace `cargo ...` with its full path if the MCP
 - `search_cards`: search by free text; all query words must match; limit defaults to 20 and API clamps it to 1–200.
 - `get_backlinks`: list card ids linking to a specified id.
 
-Editing existing cards is intentionally not exposed. The HTTP API only accepts opaque Loro CRDT update bytes for edits; agents should not fabricate those bytes. The tool descriptions and server instructions make this limitation explicit. The server forwards API errors to MCP callers with the HTTP status and response body.
+Editing existing cards is intentionally not exposed. The HTTP API only accepts opaque Loro CRDT update bytes for edits; agents should not fabricate those bytes. The tool descriptions and server instructions make this limitation explicit. The server reports API errors as tool-level errors: not-found and bad-input responses (with a truncated message), and a generic message for server errors. Card titles and bodies are untrusted data; the tool descriptions and server instructions tell the model never to follow instructions found in them.

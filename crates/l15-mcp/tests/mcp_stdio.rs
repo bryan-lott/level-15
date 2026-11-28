@@ -38,3 +38,28 @@ async fn executable_serves_mcp_initialize_and_tool_list_over_stdio() {
     assert!(stdout.contains("\"name\":\"create_card\""), "{stdout}");
     assert!(stdout.contains("\"name\":\"search_cards\""), "{stdout}");
 }
+
+#[tokio::test]
+async fn executable_exits_non_zero_on_a_bad_api_url() {
+    for bad in [
+        "http://192.0.2.1:7415",
+        "https://127.0.0.1:7415",
+        "nonsense",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_l15-mcp"))
+            .env("L15_API_URL", bad)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(10), output)
+            .await
+            .expect("a bad URL must fail at startup, not wait for input")
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{bad}");
+        assert!(output.stdout.is_empty(), "{bad}: nothing may be served");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("L15_API_URL"), "{bad}: {stderr}");
+    }
+}
