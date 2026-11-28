@@ -20,7 +20,7 @@ pub async fn handler(
         return Err(ApiError::BadRequest("title must not be empty".into()));
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let mut card = Card::new(rand_peer());
+    let mut card = Card::new(l15_core::peer_id(uuid::Uuid::new_v4().as_u64_pair().0));
     let start = card.version();
     card.set_title(&new.title)?;
     card.insert(0, &new.body)?;
@@ -29,9 +29,4 @@ pub async fn handler(
         .await?;
     st.indexer.reindex(st.store.as_ref(), &id).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
-}
-
-/// A fresh Loro peer id per server-side writer (must not collide across writers).
-fn rand_peer() -> u64 {
-    uuid::Uuid::new_v4().as_u64_pair().0 >> 1
 }

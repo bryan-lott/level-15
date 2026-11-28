@@ -211,6 +211,14 @@ fn line_links(line: &str) -> Vec<String> {
     out
 }
 
+/// The Loro peer id for a new writer, from 64 random bits (e.g. a v4 UUID's first half).
+/// Every writer (each server-side create, each client replica) needs its own peer id: two
+/// writers sharing one would produce conflicting ops. The top bit is cleared so the id also fits
+/// an `i64`, which is how peer ids round-trip through JSON in some Loro tooling.
+pub fn peer_id(random: u64) -> u64 {
+    random >> 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +358,13 @@ mod tests {
         assert_eq!(m.cursor_pos(&m.body_cursor(99).unwrap()), Some(4));
         // A cursor from another card's body does not resolve here.
         assert_eq!(Card::new(4).cursor_pos(&c), None);
+    }
+
+    #[test]
+    fn peer_id_keeps_the_random_bits_and_clears_the_top_one() {
+        assert_eq!(peer_id(u64::MAX), i64::MAX as u64);
+        assert_eq!(peer_id(0b110), 0b11);
+        assert_eq!(peer_id(1 << 63), 1 << 62);
     }
 
     #[test]

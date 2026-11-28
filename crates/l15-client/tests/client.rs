@@ -149,7 +149,10 @@ async fn live_card_push_sends_only_new_ops() {
     let c = Client::new(&url);
     let id = c.create("T", "hello").await.unwrap();
     let mut lc = LiveCard::open(c.clone(), &id).await.unwrap();
-    assert_eq!(lc.body(), "hello");
+    assert_eq!(
+        (lc.id(), lc.title().as_str(), lc.body().as_str()),
+        (id.as_str(), "T", "hello")
+    );
     assert!(!lc.push().await.unwrap(), "nothing to push");
     let n0 = store.load(&id).await.unwrap().len();
     lc.insert(5, " world").unwrap();

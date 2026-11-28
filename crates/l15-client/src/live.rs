@@ -17,8 +17,8 @@ impl LiveCard {
         let mut lc = LiveCard {
             client,
             id: id.to_string(),
-            // Same peer-id derivation as the server (top bit clear); unique per replica.
-            card: Card::new(uuid::Uuid::new_v4().as_u64_pair().0 >> 1),
+            // A fresh peer id per replica, derived the same way as the server's.
+            card: Card::new(l15_core::peer_id(uuid::Uuid::new_v4().as_u64_pair().0)),
             synced: VersionVector::default(),
         };
         lc.pull().await?;

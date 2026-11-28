@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 run() { if command -v capped >/dev/null; then capped "$@"; else "$@"; fi; }
-pkgs=("$@"); [ ${#pkgs[@]} -eq 0 ] && pkgs=(l15-core l15-api l15-store l15-client l15-mcp l15-tui)
+pkgs=("$@"); [ ${#pkgs[@]} -eq 0 ] && pkgs=(l15-core l15-api l15-store l15-client l15-mcp l15-tui l15-desktop)
 [ -f .env.dev ] && { set -a; . ./.env.dev; set +a; }
 # cargo-mutants copies the source tree into $TMPDIR; keep that copy on the same drive as the repo
 # (the NVMe), not on the system drive. --copy-target=false: the mutants profile can't reuse
