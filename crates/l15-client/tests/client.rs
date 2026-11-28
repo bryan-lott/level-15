@@ -152,14 +152,14 @@ async fn live_card_push_sends_only_new_ops() {
     assert_eq!(lc.body(), "hello");
     assert!(!lc.push().await.unwrap(), "nothing to push");
     let n0 = store.load(&id).await.unwrap().len();
-    lc.insert(5, " world");
-    lc.set_title("New");
+    lc.insert(5, " world").unwrap();
+    lc.set_title("New").unwrap();
     assert!(lc.push().await.unwrap());
     assert!(!lc.push().await.unwrap());
     assert_eq!(store.load(&id).await.unwrap().len(), n0 + 1);
     let v = c.get(&id).await.unwrap();
     assert_eq!((v.title.as_str(), v.body.as_str()), ("New", "hello world"));
-    lc.delete(0, 6);
+    lc.delete(0, 6).unwrap();
     lc.push().await.unwrap();
     assert_eq!(c.get(&id).await.unwrap().body, "world");
 }
@@ -171,10 +171,10 @@ async fn two_live_cards_converge() {
     let id = c.create("T", "0123456789").await.unwrap();
     let mut a = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut b = LiveCard::open(c.clone(), &id).await.unwrap();
-    a.insert(0, "AAA");
-    b.insert(10, "BBB");
-    b.delete(2, 3);
-    a.set_title("from a");
+    a.insert(0, "AAA").unwrap();
+    b.insert(10, "BBB").unwrap();
+    b.delete(2, 3).unwrap();
+    a.set_title("from a").unwrap();
     a.push().await.unwrap();
     b.push().await.unwrap();
     a.pull().await.unwrap();
@@ -184,8 +184,8 @@ async fn two_live_cards_converge() {
     assert!(a.body().contains("AAA") && a.body().contains("BBB") && !a.body().contains("234"));
     assert_eq!(c.get(&id).await.unwrap().body, a.body());
     // Pull with unpushed local edits keeps them and still only pushes them once.
-    a.insert(0, "x");
-    b.insert(0, "y");
+    a.insert(0, "x").unwrap();
+    b.insert(0, "y").unwrap();
     b.push().await.unwrap();
     a.pull().await.unwrap();
     assert!(a.push().await.unwrap());
@@ -205,7 +205,7 @@ async fn live_card_follows_change_events() {
     let mut ch = Box::pin(c.changes());
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        b.insert(4, "!");
+        b.insert(4, "!").unwrap();
         b.push().await.unwrap();
     });
     // Events for other ids are ignored; the one for our id pulls.
@@ -309,7 +309,7 @@ async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         gaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        writer.insert(4, "!");
+        writer.insert(4, "!").unwrap();
         writer.push().await.unwrap();
         // A later write comes through as a normal event.
         c.create("later", "").await.unwrap()

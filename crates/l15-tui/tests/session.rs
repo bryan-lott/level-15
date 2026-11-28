@@ -1,8 +1,78 @@
+use futures::stream::BoxStream;
 use l15_client::{Change, Client};
-use l15_store::{Store, mem::Mem};
+use l15_store::{Blob, Store, mem::Mem};
 use l15_tui::session::{DEBOUNCE, Session};
 use l15_tui::state::{Cmd, Focus, Op};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Store double whose `append` fails for one chosen card id.
+struct Flaky {
+    inner: Arc<dyn Store>,
+    fail: Arc<Mutex<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Store for Flaky {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+    async fn reset(&self) -> anyhow::Result<()> {
+        self.inner.reset().await
+    }
+    async fn append(&self, card: &str, author: &str, bytes: &[u8]) -> anyhow::Result<String> {
+        if self.fail.lock().unwrap().as_deref() == Some(card) {
+            anyhow::bail!("injected append failure");
+        }
+        self.inner.append(card, author, bytes).await
+    }
+    async fn load(&self, card: &str) -> anyhow::Result<Vec<Blob>> {
+        self.inner.load(card).await
+    }
+    async fn compact(
+        &self,
+        card: &str,
+        author: &str,
+        snapshot: &[u8],
+        covered: &[String],
+    ) -> anyhow::Result<()> {
+        self.inner.compact(card, author, snapshot, covered).await
+    }
+    async fn put_index(
+        &self,
+        card: &str,
+        title: &str,
+        body: &str,
+        links: &[String],
+    ) -> anyhow::Result<()> {
+        self.inner.put_index(card, title, body, links).await
+    }
+    async fn search(&self, query: &str, limit: usize) -> anyhow::Result<Vec<String>> {
+        self.inner.search(query, limit).await
+    }
+    async fn backlinks(&self, card: &str) -> anyhow::Result<Vec<String>> {
+        self.inner.backlinks(card).await
+    }
+    async fn list_cards(&self, after: Option<&str>, limit: usize) -> anyhow::Result<Vec<String>> {
+        self.inner.list_cards(after, limit).await
+    }
+    async fn subscribe(&self) -> anyhow::Result<BoxStream<'static, anyhow::Result<String>>> {
+        self.inner.subscribe().await
+    }
+}
+
+async fn serve_flaky() -> (String, Arc<Mutex<Option<String>>>) {
+    let fail = Arc::new(Mutex::new(None));
+    let store: Arc<dyn Store> = Arc::new(Flaky {
+        inner: Arc::new(Mem::new()),
+        fail: fail.clone(),
+    });
+    let app = l15_api::app(store).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, fail)
+}
 
 async fn serve() -> String {
     let store: Arc<dyn Store> = Arc::new(Mem::new());
@@ -178,4 +248,163 @@ async fn new_card_gets_typed_title_and_existing_title_is_edited() {
     press(&mut s, key(KeyCode::Enter)).await;
     s.on_change(&Change::CardChanged(id.clone())).await;
     assert_eq!(s.app.editor.as_ref().unwrap().title, "Remote");
+}
+
+fn ins(pos: usize, text: &str) -> Cmd {
+    Cmd::Edit(Op::Insert {
+        pos,
+        text: text.into(),
+    })
+}
+
+#[tokio::test]
+async fn failed_push_blocks_card_switch_and_keeps_edit() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let b = api.create("Beta", "other").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(ins(5, "!")).await;
+    *fail.lock().unwrap() = Some(a.clone());
+    s.run(Cmd::Open(b.clone())).await;
+    assert_eq!(s.app.editor.as_ref().unwrap().id, a, "stays on card a");
+    assert!(s.app.status.contains("push failed"), "{}", s.app.status);
+    assert!(s.push_deadline().is_some(), "retry stays scheduled");
+    // Once the store recovers the edit is not lost and the switch works.
+    *fail.lock().unwrap() = None;
+    s.run(Cmd::Open(b.clone())).await;
+    assert_eq!(s.app.editor.as_ref().unwrap().id, b);
+    assert_eq!(api.get(&a).await.unwrap().body, "hello!");
+}
+
+#[tokio::test]
+async fn failed_quit_flush_stays_open_until_second_quit() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(ins(5, "!")).await;
+    *fail.lock().unwrap() = Some(a.clone());
+    assert!(s.run(Cmd::Quit).await, "first Ctrl-Q stays open");
+    assert!(s.app.status.contains("push failed"), "{}", s.app.status);
+    assert!(s.app.status.contains("Ctrl-Q"), "{}", s.app.status);
+    assert!(!s.run(Cmd::Quit).await, "second Ctrl-Q force-quits");
+
+    // A second Ctrl-Q after the window has lapsed only re-warns.
+    let mut s = Session::new(Client::new(&url));
+    s.quit_confirm = Duration::ZERO;
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(ins(5, "?")).await;
+    assert!(s.run(Cmd::Quit).await);
+    assert!(s.run(Cmd::Quit).await, "window lapsed");
+
+    // With the store back, Quit flushes and exits at once.
+    *fail.lock().unwrap() = None;
+    assert!(!s.run(Cmd::Quit).await);
+    assert_eq!(api.get(&a).await.unwrap().body, "hello?");
+}
+
+#[tokio::test]
+async fn new_card_with_failed_open_leaves_old_title_alone() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(ins(5, "!")).await;
+    *fail.lock().unwrap() = Some(a.clone());
+    assert!(s.run(Cmd::New).await);
+    assert_eq!(s.app.focus, Focus::Editor);
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!((ed.id.as_str(), ed.title.as_str()), (a.as_str(), "Alpha"));
+    type_text(&mut s, "xyz").await;
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Alpha");
+}
+
+#[tokio::test]
+async fn emptied_title_is_pushed_as_untitled() {
+    use crossterm::event::KeyCode;
+    let url = serve().await;
+    let api = Client::new(&url);
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::New).await;
+    type_text(&mut s, "a").await;
+    press(&mut s, key(KeyCode::Backspace)).await;
+    assert_eq!(s.app.focus, Focus::Title);
+    // Ctrl-Q straight from the empty title field.
+    assert!(!s.run(Cmd::Quit).await, "{}", s.app.status);
+    let id = s.app.list.selected_id().unwrap().to_string();
+    assert_eq!(api.get(&id).await.unwrap().title, "Untitled");
+}
+
+#[tokio::test]
+async fn out_of_range_edit_reports_and_resyncs_instead_of_panicking() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    for op in [
+        Op::Insert {
+            pos: 99,
+            text: "x".into(),
+        },
+        Op::Delete { pos: 3, len: 99 },
+    ] {
+        // Editor and live body disagree: the editor thinks it has more text.
+        s.app.editor.as_mut().unwrap().remote_update("hello, stale");
+        s.app.status.clear();
+        s.run(Cmd::Edit(op)).await;
+        assert!(s.app.status.contains("edit failed"), "{}", s.app.status);
+        assert_eq!(s.app.editor.as_ref().unwrap().body(), "hello");
+    }
+}
+
+#[tokio::test]
+async fn set_title_schedules_a_future_push() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a)).await;
+    s.run(Cmd::SetTitle("Beta".into())).await;
+    assert!(s.push_deadline().unwrap() > std::time::Instant::now());
+}
+
+#[tokio::test]
+async fn failed_push_retries_well_after_the_debounce() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(ins(5, "!")).await;
+    *fail.lock().unwrap() = Some(a);
+    assert!(!s.flush().await);
+    let due = s.push_deadline().unwrap();
+    assert!(
+        due > std::time::Instant::now() + DEBOUNCE,
+        "retry backs off"
+    );
+}
+
+#[tokio::test]
+async fn empty_title_shows_untitled_unless_being_typed() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    // Body focus: the editor adopts the fallback.
+    s.run(Cmd::SetTitle(String::new())).await;
+    assert!(s.flush().await);
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Untitled");
+    // Title focus: the field stays as typed while the pushed title is the fallback.
+    s.app.begin_title(true);
+    s.run(Cmd::SetTitle(String::new())).await;
+    assert!(s.flush().await);
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "");
+    assert_eq!(api.get(&a).await.unwrap().title, "Untitled");
 }
