@@ -76,6 +76,16 @@ Run against a dev API: `L15_STORE=mem cargo run -p l15-api`, then `cargo run --r
 
 ## Measured
 
-Release build (`opt-level=3` workspace default, no LTO, not stripped) and a debug-build selftest on
-CachyOS / KDE Wayland / WebKitGTK 2.54, nested KWin, `L15_SELFTEST=1`: see the card handoff for the numbers
-and `src/selftest.rs` for what is measured.
+Release build (the workspace's default release profile: `opt-level=3`, no LTO) on CachyOS, KDE Wayland
+(nested KWin), WebKitGTK 2.54.3, Dioxus 0.7.10. `L15_SELFTEST=1 l15-desktop --api ...` drives the real window
+(DOM events, a second writer through the API) and prints one `SELFTEST {...}` line:
+
+| | |
+|---|---|
+| binary | 17.8 MB (13.3 MB after `strip`) |
+| memory at idle (PSS) | 125 MB own process, 273 MB with the WebKit child processes |
+| keystroke -> preview updated (50 synthetic keystrokes) | p50 16 ms, p95 17 ms (one 60 Hz frame) |
+| remote edit -> textarea updated | 16-21 ms |
+| caret at 20, peer inserts 7 chars at 0 | caret ends at 27 (every run) |
+
+Typing was done by scripted events, not by hand, so this says nothing about how typing feels.
