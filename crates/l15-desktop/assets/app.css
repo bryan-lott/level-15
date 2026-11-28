@@ -1,0 +1,24 @@
+:root { color-scheme: dark; }
+html, body { margin: 0; height: 100%; background: #14161a; color: #d8dbe0; font: 14px system-ui, sans-serif; }
+#main { height: 100%; }
+.app { display: grid; grid-template-columns: 240px 1fr 1fr; grid-template-rows: 1fr auto; height: 100vh; outline: 0; }
+.side { grid-row: 1; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid #2c3038; background: #1a1d22; }
+.side .top { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid #2c3038; }
+.side input { flex: 1; min-width: 0; background: #14161a; color: inherit; border: 1px solid #3a404c; border-radius: 4px; padding: 4px 8px; }
+.side button { background: #2a2f38; color: inherit; border: 1px solid #3a404c; border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+.list { overflow: auto; flex: 1; }
+.list div { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid #22262d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list div.sel { background: #2a3350; }
+.edit { grid-row: 1; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid #2c3038; }
+.edit input.title { border: 0; border-bottom: 1px solid #2c3038; outline: 0; padding: 8px 10px; background: #14161a; color: inherit; font: 600 16px system-ui, sans-serif; }
+#ta { flex: 1; width: 100%; box-sizing: border-box; border: 0; resize: none; outline: 0; padding: 10px; background: #14161a; color: inherit; font: 14px/1.5 ui-monospace, monospace; }
+.right { grid-row: 1; display: flex; flex-direction: column; min-height: 0; }
+#pv { flex: 1; padding: 10px 18px; overflow: auto; min-height: 0; }
+#pv pre { background: #1d2026; padding: 8px; border-radius: 4px; overflow: auto; }
+#pv table { border-collapse: collapse; } #pv td, #pv th { border: 1px solid #3a404c; padding: 3px 8px; }
+#pv a { color: #7aa2ff; }
+.backlinks { border-top: 1px solid #2c3038; max-height: 30%; overflow: auto; background: #1a1d22; }
+.backlinks h4 { margin: 0; padding: 6px 10px; font-size: 12px; color: #8b93a1; text-transform: uppercase; letter-spacing: .05em; }
+.backlinks div.bl { padding: 4px 10px; cursor: pointer; color: #7aa2ff; }
+.empty { grid-column: 2 / 4; display: flex; align-items: center; justify-content: center; color: #8b93a1; }
+.status { grid-column: 1 / 4; grid-row: 2; padding: 3px 10px; background: #1d2026; border-top: 1px solid #2c3038; font: 12px ui-monospace, monospace; color: #8b93a1; min-height: 1.4em; }

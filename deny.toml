@@ -25,6 +25,8 @@ allow = [
 # offering it as a Database Service; becomes Apache-2.0 on 2030-11-03. Accepted in
 # docs/decisions/0001. Allowed only for these crates, not as a general license.
 exceptions = [
+  # Permissive (University of Illinois/NCSA, OSI-approved). Pulled in by dioxus-desktop -> image -> ravif -> rav1e.
+  { crate = "libfuzzer-sys", allow = ["NCSA"] },
   { crate = "surrealdb", allow = ["BUSL-1.1"] },
   { crate = "surrealdb-cnf", allow = ["BUSL-1.1"] },
   { crate = "surrealdb-collections", allow = ["BUSL-1.1"] },
