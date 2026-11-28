@@ -72,6 +72,35 @@ async fn oversized_event_forces_reconnect() {
 }
 
 #[tokio::test]
+async fn event_of_exactly_the_limit_is_accepted() {
+    // 64 KiB of event text, delimiter arriving later: still one event, no reconnect.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/changes",
+            get(|State(h): State<Arc<AtomicUsize>>| async move {
+                h.fetch_add(1, Ordering::SeqCst);
+                let body = stream::iter([
+                    Bytes::from(format!("data: {}", "a".repeat(64 * 1024 - 6))),
+                    Bytes::from_static(b"\n\n"),
+                ])
+                .then(|c| async {
+                    sleep(Duration::from_millis(100)).await;
+                    Ok::<_, Infallible>(c)
+                })
+                .chain(stream::pending());
+                sse(Body::from_stream(body))
+            }),
+        )
+        .with_state(hits.clone());
+    let url = stub(app).await;
+    let mut ch = Box::pin(Client::new(&url).changes());
+    let got = timeout(T, ch.next()).await.unwrap();
+    assert_eq!(got, Some(Change::CardChanged("a".repeat(64 * 1024 - 6))));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn accept_and_close_does_not_reset_backoff() {
     let hits = Arc::new(AtomicUsize::new(0));
     let app = Router::new()
