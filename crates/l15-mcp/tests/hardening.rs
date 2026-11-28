@@ -223,12 +223,18 @@ async fn api_errors_are_mapped_without_leaking_server_detail() {
     .await;
     let internal = call(url).await;
     assert!(!internal.message.contains("secret"), "{}", internal.message);
+    assert!(
+        internal.message.contains("internal error"),
+        "{}",
+        internal.message
+    );
     assert!(internal.message.contains("500"), "{}", internal.message);
 
     // Other statuses never echo the body either.
     let (url, _) = recording_mock(reply(StatusCode::IM_A_TEAPOT, "teapot-body".into())).await;
     let other = call(url).await;
     assert!(!other.message.contains("teapot-body"), "{}", other.message);
+    assert!(other.message.contains("unexpected"), "{}", other.message);
     assert!(other.message.contains("418"), "{}", other.message);
 }
 
@@ -250,6 +256,8 @@ async fn tool_failures_are_tool_level_errors_not_protocol_errors() {
         panic!("expected a completed tool call");
     };
     assert_eq!(result.is_error, Some(true));
+    let content = format!("{:?}", result.content);
+    assert!(content.contains("not found"), "{content}");
 }
 
 #[test]
