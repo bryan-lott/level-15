@@ -222,7 +222,7 @@ async fn reindex_worker(
             }
             for id in fails.due(Instant::now()) {
                 if let Err(e) = indexer.reindex(store.as_ref(), &id).await {
-                    fails.record(&id, &e, &cfg);
+                    fails.fail(&id, &e, &cfg);
                 } else {
                     fails.clear(&id);
                 }
@@ -264,7 +264,7 @@ async fn reindex_worker(
                 // A new event gives a quarantined card a fresh start.
                 fails.clear(&id);
                 if let Err(e) = indexer.reindex(store.as_ref(), &id).await {
-                    fails.record(&id, &e, &cfg);
+                    fails.fail(&id, &e, &cfg);
                 }
             }
         }
@@ -286,8 +286,9 @@ struct Retry {
 }
 
 impl Failures {
-    /// Note one more failure of `id`: schedule its retry, or quarantine it (logged once).
-    fn record(&mut self, id: &str, err: &ApiError, cfg: &Recovery) {
+    /// Note one more failure of `id` and schedule its retry. Returns true when this failure
+    /// quarantines the card (the first time only), so the caller can log it once.
+    fn record(&mut self, id: &str, cfg: &Recovery) -> bool {
         let r = self.0.entry(id.to_string()).or_insert(Retry {
             failures: 0,
             delay: cfg.retry_delay / 2, // doubled below to the first delay
@@ -297,15 +298,19 @@ impl Failures {
         r.failures += 1;
         r.delay = backoff(r.delay, cfg);
         r.next_at = Instant::now() + r.delay;
-        if r.failures >= cfg.quarantine_after {
-            if !r.quarantined {
-                eprintln!(
-                    "reindex: card {id} quarantined after {} failures (last: {err:?}); \
-                     retried on its next change or safety sweep",
-                    r.failures
-                );
-            }
-            r.quarantined = true;
+        let newly = r.failures >= cfg.quarantine_after && !r.quarantined;
+        r.quarantined |= newly;
+        newly
+    }
+
+    /// [`record`](Self::record), and log the failure (once, when the card is quarantined).
+    fn fail(&mut self, id: &str, err: &ApiError, cfg: &Recovery) {
+        if self.record(id, cfg) {
+            eprintln!(
+                "reindex: card {id} quarantined after {} failures (last: {err:?}); \
+                 retried on its next change or safety sweep",
+                cfg.quarantine_after
+            );
         } else {
             eprintln!("reindex: card {id}: {err:?}");
         }
@@ -376,7 +381,7 @@ async fn sweep(
             // Through the per-card lock, like every other reindex (see [`Indexer`]).
             match indexer.reindex(store, id).await {
                 Ok(()) => fails.clear(id),
-                Err(e) => fails.record(id, &e, cfg),
+                Err(e) => fails.fail(id, &e, cfg),
             }
         }
         if page.len() < page_size {
@@ -435,5 +440,50 @@ impl IntoResponse for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> Recovery {
+        Recovery {
+            retry_delay: Duration::from_millis(100),
+            max_retry_delay: Duration::from_millis(400),
+            quarantine_after: 3,
+            ..Recovery::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn record_reports_quarantine_once_at_the_threshold() {
+        let mut f = Failures::default();
+        let c = cfg();
+        assert!(!f.record("a", &c));
+        assert!(!f.record("a", &c));
+        assert!(f.record("a", &c), "third failure quarantines");
+        assert!(!f.record("a", &c), "reported only once");
+        assert!(!f.record("b", &c), "ids are counted separately");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn due_follows_the_per_id_backoff_and_skips_quarantined() {
+        let mut f = Failures::default();
+        let c = cfg();
+        let t0 = Instant::now();
+        f.record("a", &c);
+        assert!(f.contains("a") && !f.contains("b"));
+        assert!(f.due(t0).is_empty());
+        assert_eq!(f.next_due(), Some(t0 + c.retry_delay));
+        assert_eq!(f.due(t0 + c.retry_delay), ["a"]);
+        f.clear("a");
+        assert!(!f.contains("a") && f.next_due().is_none());
+        for _ in 0..3 {
+            f.record("q", &c);
+        }
+        assert!(f.contains("q"), "quarantined ids stay tracked");
+        assert!(f.due(t0 + Duration::from_secs(99)).is_empty());
+        assert!(f.next_due().is_none());
     }
 }

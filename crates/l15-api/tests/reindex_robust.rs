@@ -24,6 +24,8 @@ struct TestStore {
     put_calls: AtomicUsize,
     list_calls: AtomicUsize,
     load_calls: AtomicUsize,
+    /// The next this-many `list_cards` calls fail.
+    fail_list: AtomicUsize,
     /// `load` of this card never returns.
     hang_on: Mutex<Option<String>>,
 }
@@ -68,6 +70,10 @@ impl Store for TestStore {
     }
     async fn list_cards(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>> {
         self.list_calls.fetch_add(1, SeqCst);
+        if self.fail_list.load(SeqCst) > 0 {
+            self.fail_list.fetch_sub(1, SeqCst);
+            return Err(anyhow!("listing unavailable"));
+        }
         self.inner.list_cards(after, limit).await
     }
     async fn subscribe(&self) -> Result<BoxStream<'static, Result<String>>> {
@@ -285,6 +291,47 @@ async fn lock_entry_survives_while_another_reindex_waits() {
     waiter.abort();
     let _ = waiter.await;
     assert_eq!(indexer.tracked(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_listing_is_retried_with_growing_pauses() {
+    let store = Arc::new(TestStore::default());
+    store.fail_list.store(2, SeqCst);
+    let _app = l15_api::app_with(store.clone(), "operator", cfg()).await;
+    sleep_ms(10).await;
+    assert_eq!(store.list_calls.load(SeqCst), 1, "startup attempt");
+    sleep_ms(60).await;
+    assert_eq!(store.list_calls.load(SeqCst), 1, "not before retry_delay");
+    sleep_ms(50).await;
+    assert_eq!(store.list_calls.load(SeqCst), 2, "retry after 100 ms");
+    sleep_ms(150).await;
+    assert_eq!(store.list_calls.load(SeqCst), 2, "pause doubled to 200 ms");
+    sleep_ms(60).await;
+    assert_eq!(store.list_calls.load(SeqCst), 3, "third attempt succeeds");
+    sleep_ms(5_000).await;
+    assert_eq!(store.list_calls.load(SeqCst), 3, "then quiet");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_safety_sweep_retries_a_quarantined_card() {
+    let store = Arc::new(TestStore::default());
+    store.append("bad", "peer", b"garbage").await.unwrap();
+    let rec = Recovery {
+        quarantine_after: 2,
+        safety_sweep_interval: Duration::from_secs(60),
+        ..cfg()
+    };
+    let _app = l15_api::app_with(store.clone(), "operator", rec).await;
+    sleep_ms(5_000).await; // quarantined after 2 failed loads
+    let loads = store.load_calls.load(SeqCst);
+    assert_eq!(loads, 2);
+
+    store.send(Err(anyhow!("feed broke"))); // error sweep: leaves the quarantined card alone
+    sleep_ms(500).await;
+    assert_eq!(store.load_calls.load(SeqCst), loads);
+
+    sleep_ms(60_000).await; // safety sweep: tries it once more
+    assert_eq!(store.load_calls.load(SeqCst), loads + 1);
 }
 
 #[tokio::test(start_paused = true)]
