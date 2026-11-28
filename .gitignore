@@ -2,3 +2,4 @@ target/
 .worktrees/
 .env.dev
 mutants.out/
+.cards/

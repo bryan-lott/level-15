@@ -18,3 +18,13 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
 surrealdb = { version = "=4.0.1", default-features = false, features = ["protocol-ws"] }
+
+# Mutation testing (scripts/mutants.sh) rebuilds and relinks every test binary once per mutant.
+# Without debug info each binary is a fraction of the ~220 MB dev build, which is what made
+# runs disk-bound. Line numbers in panics are kept.
+[profile.mutants]
+inherits = "dev"
+debug = "line-tables-only"
+
+[profile.mutants.package."*"]
+debug = false
