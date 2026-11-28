@@ -361,3 +361,50 @@ async fn out_of_range_edit_reports_and_resyncs_instead_of_panicking() {
         assert_eq!(s.app.editor.as_ref().unwrap().body(), "hello");
     }
 }
+
+#[tokio::test]
+async fn set_title_schedules_a_future_push() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a)).await;
+    s.run(Cmd::SetTitle("Beta".into())).await;
+    assert!(s.push_deadline().unwrap() > std::time::Instant::now());
+}
+
+#[tokio::test]
+async fn failed_push_retries_well_after_the_debounce() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(ins(5, "!")).await;
+    *fail.lock().unwrap() = Some(a);
+    assert!(!s.flush().await);
+    let due = s.push_deadline().unwrap();
+    assert!(
+        due > std::time::Instant::now() + DEBOUNCE,
+        "retry backs off"
+    );
+}
+
+#[tokio::test]
+async fn empty_title_shows_untitled_unless_being_typed() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    // Body focus: the editor adopts the fallback.
+    s.run(Cmd::SetTitle(String::new())).await;
+    assert!(s.flush().await);
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Untitled");
+    // Title focus: the field stays as typed while the pushed title is the fallback.
+    s.app.begin_title(true);
+    s.run(Cmd::SetTitle(String::new())).await;
+    assert!(s.flush().await);
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "");
+    assert_eq!(api.get(&a).await.unwrap().title, "Untitled");
+}
