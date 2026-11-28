@@ -93,7 +93,7 @@ async fn missing_card_is_reported_as_an_api_error() {
         .await
         .err()
         .expect("missing card should be an API error");
-    assert!(error.message.contains("HTTP 404"));
+    assert!(error.message.contains("not found"), "{}", error.message);
     let _ = stop.send(());
 }
 
