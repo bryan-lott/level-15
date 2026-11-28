@@ -255,6 +255,11 @@ async fn list_cards(a: &S, b: &S) -> Result<Value> {
         let Some(last) = page.last().cloned() else {
             break;
         };
+        // Each page must move past the cursor, or a paging client loops forever.
+        ensure!(
+            after.as_ref().is_none_or(|a| last > *a),
+            "list_cards did not advance past {after:?}: {page:?}"
+        );
         seen.extend(page);
         after = Some(last);
     }
