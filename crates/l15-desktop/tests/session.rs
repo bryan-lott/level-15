@@ -237,6 +237,34 @@ async fn an_editor_that_drifted_from_the_replica_is_rebased_onto_it() {
 }
 
 #[tokio::test]
+async fn apply_deletes_before_inserting_and_skips_what_is_empty() {
+    use l15_desktop::edit::{Edit, apply};
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello world").await.unwrap();
+    let mut live = l15_client::LiveCard::open(Client::new(&url), &a)
+        .await
+        .unwrap();
+    let e = |pos, del, ins: &str| Edit {
+        pos,
+        del,
+        ins: ins.into(),
+    };
+    apply(&mut live, &e(6, 5, "there")).unwrap();
+    assert_eq!(live.body(), "hello there");
+    apply(&mut live, &e(0, 0, ">> ")).unwrap();
+    assert_eq!(live.body(), ">> hello there");
+    apply(&mut live, &e(0, 3, "")).unwrap();
+    assert_eq!(live.body(), "hello there");
+    // Nothing to delete or insert: not even a position check.
+    apply(&mut live, &e(999, 0, "")).unwrap();
+    assert_eq!(live.body(), "hello there");
+    // A range past the end is an error, not a panic.
+    assert!(apply(&mut live, &e(50, 2, "")).is_err());
+    assert!(apply(&mut live, &e(50, 0, "x")).is_err());
+}
+
+#[tokio::test]
 async fn body_without_an_open_card_is_ignored() {
     let url = serve().await;
     let mut s = Session::new(Client::new(&url));
@@ -268,7 +296,9 @@ async fn title_edits_push_and_remote_titles_respect_a_focused_field() {
     s.run(Cmd::Open(a.clone())).await;
     let cmd = s.app.set_title("Alpha 2").unwrap();
     s.run(cmd).await;
-    assert!(s.push_deadline().is_some());
+    let due = s.push_deadline().expect("push scheduled");
+    assert!(due > Instant::now());
+    assert!(due <= Instant::now() + DEBOUNCE);
     s.flush().await;
     assert_eq!(api.get(&a).await.unwrap().title, "Alpha 2");
 

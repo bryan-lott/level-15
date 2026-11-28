@@ -6,7 +6,13 @@ use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, html};
 /// the WebView. Fenced code (including ```` ```mermaid ````) keeps pulldown-cmark's
 /// `<pre><code class="language-…">`, which a client-side diagram renderer can pick up later.
 pub fn render(markdown: &str) -> String {
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let opts = {
+        let mut o = Options::empty();
+        o.insert(Options::ENABLE_TABLES);
+        o.insert(Options::ENABLE_STRIKETHROUGH);
+        o.insert(Options::ENABLE_TASKLISTS);
+        o
+    };
     let events = Parser::new_ext(markdown, opts).map(|ev| match ev {
         Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
         Event::Start(Tag::Link {

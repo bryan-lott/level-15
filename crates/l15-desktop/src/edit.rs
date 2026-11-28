@@ -176,6 +176,12 @@ mod tests {
         assert_eq!(shift_cursor(10, &e(2, 3, "")), 7);
     }
     #[test]
+    fn cursor_after_a_replaced_range_moves_by_the_length_difference() {
+        // Far enough past the range that start + length and start * length differ.
+        assert_eq!(shift_cursor(7, &e(3, 3, "x")), 5);
+        assert_eq!(shift_cursor(6, &e(3, 3, "x")), 4);
+    }
+    #[test]
     fn cursor_at_the_end_of_a_replaced_range_moves_with_it() {
         assert_eq!(shift_cursor(5, &e(2, 3, "ab")), 4);
     }
