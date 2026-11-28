@@ -2,7 +2,11 @@
 use futures::{Stream, StreamExt, stream};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
+use tokio::time::timeout;
 
 #[derive(Debug)]
 pub enum Error {
@@ -46,10 +50,36 @@ pub struct CardView {
     pub links: Vec<String>,
 }
 
+/// Network limits. The defaults suit production; tests shrink them.
+#[derive(Debug, Clone, Copy)]
+pub struct Tuning {
+    /// TCP connect timeout for every call.
+    pub connect_timeout: Duration,
+    /// Whole-request timeout for ordinary calls (not the `/changes` stream).
+    pub request_timeout: Duration,
+    /// `/changes` is dropped and reconnected after this long without a byte (the server's
+    /// keep-alive is 15 s, so the default is twice that).
+    pub idle_timeout: Duration,
+    /// A `/changes` connection that stayed up this long resets the reconnect backoff.
+    pub stable_after: Duration,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Tuning {
+            connect_timeout: Duration::from_secs(10),
+            request_timeout: Duration::from_secs(30),
+            idle_timeout: Duration::from_secs(30),
+            stable_after: Duration::from_secs(10),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     base: String,
+    tuning: Tuning,
 }
 
 impl Client {
@@ -59,13 +89,57 @@ impl Client {
     /// single-operator identity (`L15_AUTHOR`).
     pub fn new(base_url: &str) -> Self {
         Client {
-            http: reqwest::Client::new(),
+            http: Self::build_http(Tuning::default()),
             base: base_url.trim_end_matches('/').to_string(),
+            tuning: Tuning::default(),
         }
     }
 
-    fn req(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
-        self.http.request(method, format!("{}{path}", self.base))
+    fn build_http(t: Tuning) -> reqwest::Client {
+        reqwest::Client::builder()
+            .connect_timeout(t.connect_timeout)
+            .build()
+            .expect("reqwest client config is valid")
+    }
+
+    /// Replace the network limits (timeouts, backoff reset); mainly for tests.
+    pub fn with_tuning(mut self, tuning: Tuning) -> Self {
+        self.http = Self::build_http(tuning);
+        self.tuning = tuning;
+        self
+    }
+
+    /// Build the URL `base/seg/seg/..`, percent-encoding each segment.
+    fn url(&self, segments: &[&str]) -> Result<reqwest::Url, Error> {
+        let mut url = reqwest::Url::parse(&self.base).map_err(|e| Error::Decode(e.to_string()))?;
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|()| Error::Decode("base url cannot have a path".into()))?;
+        path.pop_if_empty();
+        for seg in segments {
+            path.push(seg);
+        }
+        drop(path);
+        Ok(url)
+    }
+
+    /// `base/cards/{id}[/{tail}]`. Ids come from the server, so empty, `.` and `..` (which
+    /// would climb out of the route) are refused.
+    fn id_url(&self, id: &str, tail: Option<&str>) -> Result<reqwest::Url, Error> {
+        if matches!(id, "" | "." | "..") {
+            return Err(Error::Decode(format!("invalid card id {id:?}")));
+        }
+        match tail {
+            Some(t) => self.url(&["cards", id, t]),
+            None => self.url(&["cards", id]),
+        }
+    }
+
+    /// A request with the ordinary-call timeout.
+    fn req(&self, method: reqwest::Method, url: reqwest::Url) -> RequestBuilder {
+        self.http
+            .request(method, url)
+            .timeout(self.tuning.request_timeout)
     }
 
     async fn check(res: Response) -> Result<Response, Error> {
@@ -84,7 +158,7 @@ impl Client {
     /// `POST /cards`; returns the new card id.
     pub async fn create(&self, title: &str, body: &str) -> Result<String, Error> {
         let rb = self
-            .req(reqwest::Method::POST, "/cards")
+            .req(reqwest::Method::POST, self.url(&["cards"])?)
             .json(&serde_json::json!({ "title": title, "body": body }));
         let v: serde_json::Value = Self::send(rb).await?.json().await?;
         v["id"]
@@ -95,20 +169,20 @@ impl Client {
 
     /// `GET /cards/{id}`.
     pub async fn get(&self, id: &str) -> Result<CardView, Error> {
-        let rb = self.req(reqwest::Method::GET, &format!("/cards/{id}"));
+        let rb = self.req(reqwest::Method::GET, self.id_url(id, None)?);
         Ok(Self::send(rb).await?.json().await?)
     }
 
     /// `GET /cards/{id}/snapshot`: merged Loro snapshot bytes.
     pub async fn snapshot(&self, id: &str) -> Result<Vec<u8>, Error> {
-        let rb = self.req(reqwest::Method::GET, &format!("/cards/{id}/snapshot"));
+        let rb = self.req(reqwest::Method::GET, self.id_url(id, Some("snapshot"))?);
         Ok(Self::send(rb).await?.bytes().await?.to_vec())
     }
 
     /// `POST /cards/{id}/updates`: append a raw Loro update.
     pub async fn post_update(&self, id: &str, update: &[u8]) -> Result<(), Error> {
         let rb = self
-            .req(reqwest::Method::POST, &format!("/cards/{id}/updates"))
+            .req(reqwest::Method::POST, self.id_url(id, Some("updates"))?)
             .header("content-type", "application/octet-stream")
             .body(update.to_vec());
         Self::send(rb).await?;
@@ -117,14 +191,14 @@ impl Client {
 
     /// `GET /cards/{id}/backlinks`.
     pub async fn backlinks(&self, id: &str) -> Result<Vec<String>, Error> {
-        let rb = self.req(reqwest::Method::GET, &format!("/cards/{id}/backlinks"));
+        let rb = self.req(reqwest::Method::GET, self.id_url(id, Some("backlinks"))?);
         Ok(Self::send(rb).await?.json().await?)
     }
 
     /// `GET /search?q=..&limit=..`.
     pub async fn search(&self, q: &str, limit: usize) -> Result<Vec<SearchHit>, Error> {
         let rb = self
-            .req(reqwest::Method::GET, "/search")
+            .req(reqwest::Method::GET, self.url(&["search"])?)
             .query(&[("q", q), ("limit", &limit.to_string())]);
         Ok(Self::send(rb).await?.json().await?)
     }
@@ -143,6 +217,8 @@ impl Client {
             backoff: Duration,
             /// A connection was established before, so the next one is a reconnect.
             connected_before: bool,
+            /// When the current connection was established.
+            connected_at: Instant,
         }
         let st = St {
             client: self.clone(),
@@ -150,7 +226,14 @@ impl Client {
             buf: Vec::new(),
             backoff: MIN_BACKOFF,
             connected_before: false,
+            connected_at: Instant::now(),
         };
+        impl St {
+            async fn backoff_sleep(&mut self) {
+                tokio::time::sleep(self.backoff).await;
+                self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+            }
+        }
         stream::unfold(st, |mut st| async move {
             loop {
                 // Emit any complete event already buffered.
@@ -160,33 +243,57 @@ impl Client {
                     }
                     continue;
                 }
+                if st.buf.len() > MAX_EVENT_BYTES {
+                    // A server that never ends an event; drop it rather than buffer forever.
+                    st.buf.clear();
+                    st.body = None;
+                    st.backoff_sleep().await;
+                    continue;
+                }
                 match st.body.as_mut() {
                     None => {
-                        let rb = st.client.req(reqwest::Method::GET, "/changes");
-                        match Self::send(rb).await {
+                        let sent = match st.client.url(&["changes"]) {
+                            Ok(url) => {
+                                // No whole-request timeout (the body is endless); bound the wait
+                                // for headers instead.
+                                let rb = st.client.http.request(reqwest::Method::GET, url);
+                                match timeout(st.client.tuning.idle_timeout, Self::send(rb)).await {
+                                    Ok(r) => r,
+                                    Err(_) => {
+                                        Err(Error::Decode("timed out waiting for headers".into()))
+                                    }
+                                }
+                            }
+                            Err(e) => Err(e),
+                        };
+                        match sent {
                             Ok(res) => {
                                 st.body = Some(res.bytes_stream().boxed());
                                 st.buf.clear();
-                                st.backoff = MIN_BACKOFF;
+                                st.connected_at = Instant::now();
                                 if std::mem::replace(&mut st.connected_before, true) {
                                     return Some((Change::Reconnected, st));
                                 }
                             }
-                            Err(_) => {
-                                tokio::time::sleep(st.backoff).await;
-                                st.backoff = (st.backoff * 2).min(MAX_BACKOFF);
+                            Err(_) => st.backoff_sleep().await,
+                        }
+                    }
+                    Some(body) => {
+                        match timeout(st.client.tuning.idle_timeout, body.next()).await {
+                            Ok(Some(Ok(chunk))) => st.buf.extend_from_slice(&chunk),
+                            // Error, clean end or idle timeout: drop the connection and retry
+                            // after a pause. A connection that stayed up long enough was healthy,
+                            // so its drop starts the backoff over; one that closes at once
+                            // (accept-and-close) keeps growing it.
+                            _ => {
+                                st.body = None;
+                                if st.connected_at.elapsed() >= st.client.tuning.stable_after {
+                                    st.backoff = MIN_BACKOFF;
+                                }
+                                st.backoff_sleep().await;
                             }
                         }
                     }
-                    Some(body) => match body.next().await {
-                        Some(Ok(chunk)) => st.buf.extend_from_slice(&chunk),
-                        // Error or clean end: drop the connection and retry after a pause.
-                        _ => {
-                            st.body = None;
-                            tokio::time::sleep(st.backoff).await;
-                            st.backoff = (st.backoff * 2).min(MAX_BACKOFF);
-                        }
-                    },
                 }
             }
         })
@@ -214,6 +321,8 @@ impl Change {
 
 const MIN_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
+/// An SSE event larger than this is a misbehaving server; the connection is dropped.
+const MAX_EVENT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Default, PartialEq)]
 struct SseEvent {
@@ -232,14 +341,28 @@ impl SseEvent {
     }
 }
 
+/// Index of the first blank line in `buf` (`\n\n`, `\r\n\r\n` or a mix) and the length of its
+/// terminator, found on raw bytes so no partial UTF-8 is ever decoded.
+fn find_blank_line(buf: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 0;
+    while let Some(off) = buf[i..].iter().position(|&b| b == b'\n') {
+        let nl = i + off;
+        match buf[nl + 1..] {
+            [b'\n', ..] => return Some((nl, 2)),
+            [b'\r', b'\n', ..] => return Some((nl, 3)),
+            _ => i = nl + 1,
+        }
+    }
+    None
+}
+
 /// Pop the first complete SSE event (terminated by a blank line) from `buf`.
 /// Comment-only blocks (keep-alives) are consumed and yield an empty event.
 fn take_event(buf: &mut Vec<u8>) -> Option<SseEvent> {
-    let text = String::from_utf8_lossy(buf).into_owned();
-    let norm = text.replace("\r\n", "\n");
-    let end = norm.find("\n\n")?;
-    let block = norm[..end].to_string();
-    *buf = norm.as_bytes()[end + 2..].to_vec();
+    let (end, skip) = find_blank_line(buf)?;
+    let raw = buf[..end].strip_suffix(b"\r").unwrap_or(&buf[..end]);
+    let block = String::from_utf8_lossy(raw).into_owned();
+    buf.drain(..end + skip);
     let mut ev = SseEvent::default();
     let mut lines = Vec::new();
     for line in block.lines() {
@@ -270,6 +393,32 @@ mod tests {
         assert!(take_event(&mut b).is_none());
         b.extend_from_slice(b"f\r\n\r\n");
         assert_eq!(c(&mut b), Some(Change::CardChanged("def".into())));
+    }
+
+    #[test]
+    fn multibyte_char_split_after_a_completed_event_survives() {
+        let mut b = b"data: a\n\ndata: \xC3".to_vec();
+        assert_eq!(take_event(&mut b).unwrap().data, "a");
+        assert!(take_event(&mut b).is_none());
+        b.extend_from_slice(b"\xA9\n\n");
+        assert_eq!(take_event(&mut b).unwrap().data, "é");
+    }
+
+    #[test]
+    fn errors_display_their_cause() {
+        assert_eq!(
+            Error::Status(StatusCode::NOT_FOUND, "nope".into()).to_string(),
+            "server returned 404 Not Found: nope"
+        );
+        assert_eq!(Error::Decode("bad".into()).to_string(), "decode: bad");
+    }
+
+    #[test]
+    fn blank_line_variants_are_found() {
+        assert_eq!(find_blank_line(b"a\n\nb"), Some((1, 2)));
+        assert_eq!(find_blank_line(b"a\r\n\r\nb"), Some((2, 3)));
+        assert_eq!(find_blank_line(b"a\nb\n"), None);
+        assert_eq!(find_blank_line(b"a\n"), None);
     }
 
     #[test]
