@@ -63,15 +63,6 @@ sudo apt-get install libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-d
 sudo pacman -S webkit2gtk-4.1 xdotool
 ```
 
-Without `libxdo` installed, `scripts/no-libxdo.sh` writes a cargo config that patches it out of
-`muda`/`tray-icon` (it only backs text-editing menu items we do not use):
-
-```
-scripts/no-libxdo.sh
-cargo --config target/no-libxdo/config.toml build -p l15-desktop
-git checkout Cargo.lock   # cargo rewrites it for the patch; do not commit that
-```
-
 Run against a dev API: `L15_STORE=mem cargo run -p l15-api`, then `cargo run --release -p l15-desktop`.
 
 ## Measured
