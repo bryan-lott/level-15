@@ -7,6 +7,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ENV_FILE=.env.dev
 
+# The port is written into a file that gets sourced, so it must be a plain port number.
+case "${L15_DEV_PORT:-8000}" in
+  '' | *[!0-9]* | ??????*) echo "error: L15_DEV_PORT must be a port number (1-65535)" >&2; exit 1 ;;
+esac
+if [ "$((10#${L15_DEV_PORT:-8000}))" -lt 1 ] || [ "$((10#${L15_DEV_PORT:-8000}))" -gt 65535 ]; then
+  echo "error: L15_DEV_PORT must be a port number (1-65535)" >&2
+  exit 1
+fi
+
 if [ ! -f "$ENV_FILE" ]; then
   umask 077
   gen() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }

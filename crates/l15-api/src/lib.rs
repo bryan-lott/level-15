@@ -13,11 +13,21 @@
 //! identity (`AppState::author`, default `"operator"`, set via `app_with_author` / `L15_AUTHOR`).
 //! The `x-l15-author` request header is ignored. This is an audit label for a localhost
 //! single-operator API, not authentication; callers are not identified or verified.
+//!
+//! Threat model: the API is unauthenticated and listens on loopback only, so the attacker is a
+//! web page open in a browser on the operator's machine. [`loopback_only`] defends against it:
+//! DNS rebinding is stopped by requiring a loopback `Host` for the bound port, and cross-origin
+//! requests by rejecting any `Origin` that isn't a loopback origin for that port. Updates must be
+//! `application/octet-stream`, which a page cannot send without a CORS preflight (we grant none).
+//! Native clients send no `Origin` and are unaffected. 500 responses carry only an error id;
+//! the detail goes to stderr.
 pub mod routes;
 
 use axum::{
     Router,
-    http::StatusCode,
+    extract::Request,
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -283,11 +293,46 @@ async fn reindex(store: &dyn Store, id: &str, card: &Card) -> Result<(), ApiErro
     Ok(())
 }
 
-/// Any handler error: 400 for bad input, 404, otherwise 500 with the error text.
+/// Wrap `app` so it only serves requests aimed at the loopback address `port` is bound to:
+/// 403 unless `Host` is `127.0.0.1`, `localhost` or `[::1]` with that port, and, when an
+/// `Origin` header is present, unless it is `http://` plus one of those same authorities.
+pub fn loopback_only(app: Router, port: u16) -> Router {
+    app.layer(middleware::from_fn(
+        move |req: Request, next: Next| async move {
+            let h = req.headers();
+            let host_ok = h
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| loopback_authority(v, port));
+            let origin_ok = h.get(header::ORIGIN).is_none_or(|o| {
+                o.to_str()
+                    .ok()
+                    .and_then(|o| o.strip_prefix("http://"))
+                    .is_some_and(|a| loopback_authority(a, port))
+            });
+            if host_ok && origin_ok {
+                next.run(req).await
+            } else {
+                StatusCode::FORBIDDEN.into_response()
+            }
+        },
+    ))
+}
+
+/// Whether `a` is exactly `<loopback name>:<port>` (name compared case-insensitively).
+fn loopback_authority(a: &str, port: u16) -> bool {
+    let a = a.to_ascii_lowercase();
+    ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|n| a == format!("{n}:{port}"))
+}
+
+/// Any handler error: 400 for bad input, 404, 415, otherwise 500 with a generic message and id.
 #[derive(Debug)]
 pub enum ApiError {
     BadRequest(String),
     NotFound,
+    UnsupportedMediaType,
     Internal(anyhow::Error),
 }
 
@@ -302,8 +347,15 @@ impl IntoResponse for ApiError {
         match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
             ApiError::NotFound => StatusCode::NOT_FOUND.into_response(),
+            ApiError::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
             ApiError::Internal(e) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response()
+                let id = uuid::Uuid::new_v4();
+                eprintln!("internal error {id}: {e:#}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("internal error (id {id})"),
+                )
+                    .into_response()
             }
         }
     }
