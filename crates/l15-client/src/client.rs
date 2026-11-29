@@ -1,12 +1,14 @@
 //! Typed HTTP client: one method per API route, plus the reconnecting change stream.
 use futures::{Stream, StreamExt, stream};
 use reqwest::{RequestBuilder, Response, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     fmt,
+    net::{IpAddr, ToSocketAddrs},
     time::{Duration, Instant},
 };
 use tokio::time::timeout;
+use url::{Host, Url};
 
 #[derive(Debug)]
 pub enum Error {
@@ -14,8 +16,10 @@ pub enum Error {
     Http(reqwest::Error),
     /// The server answered with a non-success status.
     Status(StatusCode, String),
-    /// The server's blob/JSON could not be understood.
+    /// The server's blob/JSON could not be understood, or it sent too much.
     Decode(String),
+    /// The API URL is not plain HTTP to a loopback address.
+    InvalidUrl(String),
 }
 
 impl fmt::Display for Error {
@@ -24,6 +28,7 @@ impl fmt::Display for Error {
             Error::Http(e) => write!(f, "http: {e}"),
             Error::Status(s, m) => write!(f, "server returned {s}: {m}"),
             Error::Decode(m) => write!(f, "decode: {m}"),
+            Error::InvalidUrl(m) => write!(f, "invalid API URL: {m}"),
         }
     }
 }
@@ -95,8 +100,18 @@ impl Client {
         }
     }
 
+    /// Like [`Client::new`], but refuses anything except plain HTTP to a loopback address
+    /// (see [`validate_api_url`]), so card content can't be sent to another host.
+    pub fn try_new(base_url: &str) -> Result<Self, Error> {
+        Ok(Self::new(&validate_api_url(base_url)?))
+    }
+
     fn build_http(t: Tuning) -> reqwest::Client {
         reqwest::Client::builder()
+            // Card content must only go to the API itself: ignore HTTP_PROXY & co., and never
+            // follow a redirect (a port squatter could bounce POST bodies to another host).
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(t.connect_timeout)
             .build()
             .expect("reqwest client config is valid")
@@ -147,8 +162,27 @@ impl Client {
         if status.is_success() {
             Ok(res)
         } else {
-            Err(Error::Status(status, res.text().await.unwrap_or_default()))
+            Err(Error::Status(status, error_text(res).await))
         }
+    }
+
+    /// The whole body, refusing more than [`MAX_BODY_BYTES`].
+    async fn read_capped(mut res: Response) -> Result<Vec<u8>, Error> {
+        let mut body = Vec::new();
+        while let Some(chunk) = res.chunk().await? {
+            if body.len() + chunk.len() > MAX_BODY_BYTES {
+                return Err(Error::Decode(format!(
+                    "response too large (over {MAX_BODY_BYTES} bytes)"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    async fn read_json<T: DeserializeOwned>(res: Response) -> Result<T, Error> {
+        serde_json::from_slice(&Self::read_capped(res).await?)
+            .map_err(|e| Error::Decode(format!("invalid JSON response: {e}")))
     }
 
     async fn send(rb: RequestBuilder) -> Result<Response, Error> {
@@ -160,7 +194,7 @@ impl Client {
         let rb = self
             .req(reqwest::Method::POST, self.url(&["cards"])?)
             .json(&serde_json::json!({ "title": title, "body": body }));
-        let v: serde_json::Value = Self::send(rb).await?.json().await?;
+        let v: serde_json::Value = Self::read_json(Self::send(rb).await?).await?;
         v["id"]
             .as_str()
             .map(str::to_string)
@@ -170,13 +204,13 @@ impl Client {
     /// `GET /cards/{id}`.
     pub async fn get(&self, id: &str) -> Result<CardView, Error> {
         let rb = self.req(reqwest::Method::GET, self.id_url(id, None)?);
-        Ok(Self::send(rb).await?.json().await?)
+        Self::read_json(Self::send(rb).await?).await
     }
 
     /// `GET /cards/{id}/snapshot`: merged Loro snapshot bytes.
     pub async fn snapshot(&self, id: &str) -> Result<Vec<u8>, Error> {
         let rb = self.req(reqwest::Method::GET, self.id_url(id, Some("snapshot"))?);
-        Ok(Self::send(rb).await?.bytes().await?.to_vec())
+        Self::read_capped(Self::send(rb).await?).await
     }
 
     /// `POST /cards/{id}/updates`: append a raw Loro update.
@@ -192,7 +226,7 @@ impl Client {
     /// `GET /cards/{id}/backlinks`.
     pub async fn backlinks(&self, id: &str) -> Result<Vec<String>, Error> {
         let rb = self.req(reqwest::Method::GET, self.id_url(id, Some("backlinks"))?);
-        Ok(Self::send(rb).await?.json().await?)
+        Self::read_json(Self::send(rb).await?).await
     }
 
     /// `GET /search?q=..&limit=..`.
@@ -200,13 +234,14 @@ impl Client {
         let rb = self
             .req(reqwest::Method::GET, self.url(&["search"])?)
             .query(&[("q", q), ("limit", &limit.to_string())]);
-        Ok(Self::send(rb).await?.json().await?)
+        Self::read_json(Self::send(rb).await?).await
     }
 
     /// Change notifications from `GET /changes` (SSE). Connects lazily on first poll and
     /// reconnects with exponential backoff (100ms .. 5s) when the connection drops; it never
-    /// ends. Changes made while disconnected are not replayed, so after a reconnect the stream
-    /// yields [`Change::Reconnected`] (first thing on the new connection), and when the server
+    /// ends. Changes made while disconnected (or before the first connection, e.g. since a
+    /// card was pulled) are not replayed, so every new connection, the first included, yields
+    /// [`Change::Reconnected`] (first thing on it), and when the server
     /// reports a feed gap it yields [`Change::Resync`]. On either, callers must re-pull
     /// everything they hold (see [`Change::needs_resync`]).
     pub fn changes(&self) -> impl Stream<Item = Change> + Send + 'static {
@@ -215,8 +250,6 @@ impl Client {
             body: Option<futures::stream::BoxStream<'static, reqwest::Result<bytes::Bytes>>>,
             buf: Vec<u8>,
             backoff: Duration,
-            /// A connection was established before, so the next one is a reconnect.
-            connected_before: bool,
             /// When the current connection was established.
             connected_at: Instant,
         }
@@ -225,7 +258,6 @@ impl Client {
             body: None,
             buf: Vec::new(),
             backoff: MIN_BACKOFF,
-            connected_before: false,
             connected_at: Instant::now(),
         };
         impl St {
@@ -271,9 +303,7 @@ impl Client {
                                 st.body = Some(res.bytes_stream().boxed());
                                 st.buf.clear();
                                 st.connected_at = Instant::now();
-                                if std::mem::replace(&mut st.connected_before, true) {
-                                    return Some((Change::Reconnected, st));
-                                }
+                                return Some((Change::Reconnected, st));
                             }
                             Err(_) => st.backoff_sleep().await,
                         }
@@ -307,8 +337,7 @@ pub enum Change {
     CardChanged(String),
     /// The server's change feed had a gap (`event: resync`); changes may have been missed.
     Resync,
-    /// The stream lost its connection and re-established it; changes made in between were
-    /// not replayed.
+    /// The stream (re)connected: changes made before it connected were not replayed.
     Reconnected,
 }
 
@@ -320,9 +349,74 @@ impl Change {
 }
 
 const MIN_BACKOFF: Duration = Duration::from_millis(100);
+/// Largest snapshot or JSON body accepted.
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Error-body text kept in [`Error::Status`].
+const MAX_ERROR_CHARS: usize = 300;
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// An SSE event larger than this is a misbehaving server; the connection is dropped.
 const MAX_EVENT_BYTES: usize = 64 * 1024;
+
+/// The start of an error response's body: at most [`MAX_ERROR_CHARS`] characters, however
+/// much the server sends.
+async fn error_text(mut res: Response) -> String {
+    let mut body = Vec::new();
+    // Four bytes per char is the UTF-8 worst case, so this is enough to fill the limit.
+    while body.len() < MAX_ERROR_CHARS * 4 {
+        match res.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&body);
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(MAX_ERROR_CHARS).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// Plain HTTP to a loopback address (or `localhost`, which must resolve only to loopback),
+/// no credentials, path, query or fragment. Returns the URL without a trailing slash.
+pub fn validate_api_url(raw: &str) -> Result<String, Error> {
+    const MESSAGE: &str =
+        "API URL must be an HTTP localhost or loopback address with no credentials or path";
+    let bad = |detail: String| Error::InvalidUrl(format!("{MESSAGE}{detail}"));
+    let url = Url::parse(raw.trim_end_matches('/')).map_err(|e| bad(format!(": {e}")))?;
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return Err(bad(String::new()));
+    }
+    let ok = match url.host() {
+        Some(Host::Ipv4(a)) => a.is_loopback(),
+        Some(Host::Ipv6(a)) => a.is_loopback(),
+        Some(Host::Domain("localhost")) => {
+            let port = url.port_or_known_default().unwrap_or(80);
+            let addrs: Vec<IpAddr> = ("localhost", port)
+                .to_socket_addrs()
+                .map_err(|e| bad(format!(": cannot resolve localhost: {e}")))?
+                .map(|a| a.ip())
+                .collect();
+            all_loopback(&addrs)
+        }
+        _ => false,
+    };
+    if !ok {
+        return Err(bad(String::new()));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// True when there is at least one address and every address is loopback.
+fn all_loopback(addresses: &[IpAddr]) -> bool {
+    !addresses.is_empty() && addresses.iter().all(IpAddr::is_loopback)
+}
 
 #[derive(Debug, Default, PartialEq)]
 struct SseEvent {
@@ -419,6 +513,16 @@ mod tests {
         assert_eq!(find_blank_line(b"a\r\n\r\nb"), Some((2, 3)));
         assert_eq!(find_blank_line(b"a\nb\n"), None);
         assert_eq!(find_blank_line(b"a\n"), None);
+    }
+
+    #[test]
+    fn loopback_check_needs_addresses_and_all_of_them() {
+        let lo: IpAddr = "127.0.0.1".parse().unwrap();
+        let other: IpAddr = "10.0.0.1".parse().unwrap();
+        assert!(!all_loopback(&[]));
+        assert!(all_loopback(&[lo]));
+        assert!(!all_loopback(&[lo, other]));
+        assert!(!all_loopback(&[other, lo]));
     }
 
     #[test]

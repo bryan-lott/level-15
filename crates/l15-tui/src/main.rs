@@ -30,13 +30,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<String> {
             other => bail!("unknown argument {other}"),
         }
     }
-    Ok(api)
+    Ok(l15_client::validate_api_url(&api)?)
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let api = parse_args(std::env::args().skip(1))?;
-    let client = Client::new(&api);
+    let client = Client::try_new(&api)?;
     let mut session = Session::new(client.clone());
     session.refresh_list().await;
 
@@ -93,5 +93,44 @@ async fn run(session: &mut Session, client: &Client) -> Result<()> {
             Some(change) = changes.next() => session.on_change(&change).await,
             _ = due => { session.flush().await; }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(a: &[&str]) -> Result<String> {
+        parse_args(
+            a.iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .into_iter(),
+        )
+    }
+
+    #[test]
+    fn default_and_loopback_apis_are_accepted() {
+        assert_eq!(parse(&[]).unwrap(), DEFAULT_API);
+        assert_eq!(
+            parse(&["--api", "http://127.0.0.1:9/"]).unwrap(),
+            "http://127.0.0.1:9"
+        );
+        assert_eq!(parse(&["--api=http://[::1]:9"]).unwrap(), "http://[::1]:9");
+    }
+
+    #[test]
+    fn non_loopback_or_malformed_apis_are_refused() {
+        for bad in [
+            "http://example.com",
+            "http://192.168.1.2:7415",
+            "https://127.0.0.1",
+            "http://u:p@127.0.0.1",
+        ] {
+            assert!(parse(&["--api", bad]).is_err(), "{bad}");
+            assert!(parse(&[&format!("--api={bad}")]).is_err(), "{bad}");
+        }
+        assert!(parse(&["--api"]).is_err());
+        assert!(parse(&["--nope"]).is_err());
     }
 }

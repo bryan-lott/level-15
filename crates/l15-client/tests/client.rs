@@ -15,6 +15,12 @@ async fn serve() -> (String, Arc<dyn Store>) {
 
 const T: Duration = Duration::from_secs(10);
 
+/// Every connection of the change stream starts with a resync signal; consume the first.
+async fn connected(ch: &mut (impl futures::Stream<Item = Change> + Unpin)) {
+    let got = timeout(T, ch.next()).await.unwrap().unwrap();
+    assert_eq!(got, Change::Reconnected);
+}
+
 #[tokio::test]
 async fn create_and_get() {
     let (url, _) = serve().await;
@@ -76,6 +82,7 @@ async fn changes_stream_yields_ids() {
     let (url, _) = serve().await;
     let c = Client::new(&url);
     let mut ch = Box::pin(c.changes());
+    connected(&mut ch).await;
     // Give the stream time to connect (it connects on first poll).
     let first = tokio::spawn({
         let c = c.clone();
@@ -116,6 +123,7 @@ async fn changes_stream_reports_reconnect_after_real_disconnect() {
     let rt = serve_killable(addr, app.clone());
     let c = Client::new(&format!("http://{addr}"));
     let mut ch = Box::pin(c.changes());
+    connected(&mut ch).await;
     let c2 = c.clone();
     let id1 = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -220,6 +228,7 @@ async fn live_card_follows_change_events() {
     let mut a = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut b = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut ch = Box::pin(c.changes());
+    connected(&mut ch).await;
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
         b.insert(4, "!").unwrap();
@@ -322,6 +331,7 @@ async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
     let mut open = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut writer = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut ch = Box::pin(c.changes());
+    connected(&mut ch).await;
     // Connect, then make the feed drop the event for the next write.
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -343,4 +353,22 @@ async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
         timeout(T, ch.next()).await.unwrap().unwrap(),
         Change::CardChanged(later)
     );
+}
+
+#[tokio::test]
+async fn first_connection_yields_a_resync_so_changes_before_it_are_not_lost() {
+    let (url, _) = serve().await;
+    let c = Client::new(&url);
+    let id = c.create("T", "one").await.unwrap();
+    let mut mine = LiveCard::open(c.clone(), &id).await.unwrap();
+    // Another writer changes the card after our snapshot but before our stream connects.
+    let mut other = LiveCard::open(Client::new(&url), &id).await.unwrap();
+    other.insert(3, " two").unwrap();
+    other.push().await.unwrap();
+
+    let mut ch = Box::pin(c.changes());
+    let got = timeout(T, ch.next()).await.unwrap().unwrap();
+    assert!(got.needs_resync(), "{got:?}");
+    assert!(mine.apply(&got).await.unwrap());
+    assert_eq!(mine.body(), "one two");
 }
