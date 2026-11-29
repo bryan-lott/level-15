@@ -130,3 +130,60 @@ async fn short_error_body_is_kept_whole() {
         e => panic!("{e:?}"),
     }
 }
+
+const CAP: usize = 8 * 1024 * 1024;
+
+/// Answer one request with a 200 whose body is `len` zero bytes.
+async fn sized(len: usize) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf).await;
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n");
+        let _ = s.write_all(head.as_bytes()).await;
+        let _ = s.write_all(&vec![0u8; len]).await;
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_snapshot_of_exactly_the_cap_is_accepted_and_one_more_byte_is_not() {
+    let ok = Client::new(&sized(CAP).await).snapshot("a").await;
+    assert_eq!(ok.unwrap().len(), CAP);
+    let e = Client::new(&sized(CAP + 1).await)
+        .snapshot("a")
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("too large"), "{e}");
+}
+
+/// Send `head`, then `pieces` of `piece` a millisecond apart, then stall with the connection open.
+async fn trickle(head: &'static str, piece: &'static str, pieces: usize) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf).await;
+        let _ = s.write_all(head.as_bytes()).await;
+        for _ in 0..pieces {
+            let _ = s.write_all(piece.as_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        std::future::pending::<()>().await;
+    });
+    url
+}
+
+#[tokio::test]
+async fn error_text_stops_reading_at_the_limit_and_keeps_exactly_300_chars() {
+    // 300 four-byte chars = 1200 bytes, then the server goes quiet without closing.
+    let url = trickle("HTTP/1.1 500 Oops\r\n\r\n", "😀", 300).await;
+    let r = timeout(Duration::from_secs(5), Client::new(&url).get("a")).await;
+    match r.expect("must not wait for more").unwrap_err() {
+        Error::Status(_, m) => assert_eq!(m, "😀".repeat(300)),
+        e => panic!("{e:?}"),
+    }
+}
