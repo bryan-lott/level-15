@@ -1,0 +1,2 @@
+crates/l15-core/src/lib.rs:117:9: replace Card::import_complete -> Result<bool> with Ok(true)
+crates/l15-core/src/lib.rs:117:9: replace Card::import_complete -> Result<bool> with Ok(false)

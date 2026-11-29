@@ -1,0 +1,21 @@
+--- crates/l15-core/src/lib.rs
++++ replace Card::import_complete -> Result<bool> with Ok(false)
+@@ -109,17 +109,17 @@
+         self.doc.import(bytes)?;
+         Ok(())
+     }
+ 
+     /// Like [`import`](Self::import), and reports whether the blob is *complete*: `false` when
+     /// some of its ops depend on history this card doesn't have, so Loro holds them back and
+     /// they don't show in the card.
+     pub fn import_complete(&mut self, bytes: &[u8]) -> Result<bool> {
+-        Ok(self.doc.import(bytes)?.pending.is_none())
++        Ok(false) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// The whole document as one blob (used by compaction).
+     pub fn snapshot(&self) -> Result<Vec<u8>> {
+         Ok(self.doc.export(ExportMode::Snapshot)?)
+     }
+ 
+     pub fn links(&self) -> Vec<String> {

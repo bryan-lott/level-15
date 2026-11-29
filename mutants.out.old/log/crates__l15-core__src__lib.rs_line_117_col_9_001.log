@@ -1,0 +1,320 @@
+
+*** crates/l15-core/src/lib.rs:117:9: replace Card::import_complete -> Result<bool> with Ok(false)
+
+*** mutation diff:
+--- crates/l15-core/src/lib.rs
++++ replace Card::import_complete -> Result<bool> with Ok(false)
+@@ -109,17 +109,17 @@
+         self.doc.import(bytes)?;
+         Ok(())
+     }
+ 
+     /// Like [`import`](Self::import), and reports whether the blob is *complete*: `false` when
+     /// some of its ops depend on history this card doesn't have, so Loro holds them back and
+     /// they don't show in the card.
+     pub fn import_complete(&mut self, bytes: &[u8]) -> Result<bool> {
+-        Ok(self.doc.import(bytes)?.pending.is_none())
++        Ok(false) /* ~ changed by cargo-mutants ~ */
+     }
+ 
+     /// The whole document as one blob (used by compaction).
+     pub fn snapshot(&self) -> Result<Vec<u8>> {
+         Ok(self.doc.export(ExportMode::Snapshot)?)
+     }
+ 
+     pub fn links(&self) -> Vec<String> {
+
+
+*** /home/blott/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo test --no-run --profile=mutants --verbose --package=l15-core@0.1.0
+       Fresh unicode-ident v1.0.27
+       Fresh autocfg v1.5.1
+       Fresh cfg-if v1.0.5
+       Fresh byteorder v1.5.0
+       Fresh stable_deref_trait v1.2.1
+       Fresh scopeguard v1.2.0
+       Fresh semver v1.0.28
+       Fresh proc-macro2 v1.0.107
+       Fresh lock_api v0.4.14
+       Fresh rustc_version v0.4.1
+       Fresh fnv v1.0.7
+       Fresh ident_case v1.0.1
+       Fresh once_cell v1.21.4
+       Fresh strsim v0.11.1
+       Fresh quote v1.0.47
+       Fresh serde_core v1.0.229
+       Fresh libc v0.2.191
+       Fresh zerocopy v0.8.66
+       Fresh either v1.19.0
+       Fresh spin v0.9.9
+       Fresh hash32 v0.2.1
+       Fresh version_check v0.9.5
+       Fresh syn v3.0.10
+       Fresh syn v2.0.119
+       Fresh num-traits v0.2.19
+       Fresh itertools v0.11.0
+       Fresh getrandom v0.2.17
+       Fresh hash32 v0.3.1
+       Fresh serde_derive v1.0.229
+       Fresh num-integer v0.1.47
+       Fresh thiserror-impl v2.0.21
+       Fresh darling_core v0.20.11
+       Fresh num-complex v0.4.6
+       Fresh thiserror-impl v1.0.69
+       Fresh rustc-hash v2.1.3
+       Fresh zmij v1.0.23
+       Fresh serde v1.0.229
+       Fresh thiserror v2.0.21
+       Fresh darling_macro v0.20.11
+       Fresh num-bigint v0.4.8
+       Fresh num-iter v0.1.46
+       Fresh thiserror v1.0.69
+       Fresh rand_core v0.6.4
+       Fresh derive_arbitrary v1.5.0
+       Fresh getrandom v0.4.3
+       Fresh smallvec v1.16.6
+       Fresh darling v0.20.11
+       Fresh heapless v0.7.17
+       Fresh num-rational v0.4.2
+       Fresh cobs v0.3.0
+       Fresh ppv-lite86 v0.2.21
+       Fresh bytemuck v1.25.2
+       Fresh equivalent v1.0.3
+       Fresh itoa v1.0.19
+       Fresh append-only-bytes v0.1.12
+       Fresh heck v0.5.0
+       Fresh memchr v2.8.3
+       Fresh num v0.4.3
+       Fresh parking_lot_core v0.9.12
+       Fresh serde_columnar_derive v0.3.7
+       Fresh postcard v1.2.0
+       Fresh enum-as-inner v0.6.1
+       Fresh rand_chacha v0.3.1
+       Fresh serde_json v1.0.154
+       Fresh safe_arch v0.7.4
+       Fresh arbitrary v1.5.0
+       Fresh ahash v0.8.14
+       Fresh syn v1.0.109
+       Fresh heapless v0.9.4
+       Fresh serde_columnar v0.3.14
+       Fresh parking_lot v0.12.5
+       Fresh loro-rle v1.6.0
+       Fresh tracing-attributes v0.1.31
+       Fresh tracing-core v0.1.36
+       Fresh nonmax v0.5.5
+       Fresh hashbrown v0.16.1
+       Fresh loro-thunderdome v0.6.2
+       Fresh leb128 v0.2.7
+       Fresh arref v0.1.0
+       Fresh pin-project-lite v0.2.18
+       Fresh heck v0.4.1
+       Fresh rand_core v0.9.5
+       Fresh twox-hash v2.1.5
+       Fresh loro-common v1.19.0
+       Fresh quick_cache v0.6.24
+       Fresh generic-btree v0.10.8
+       Fresh tracing v0.1.44
+       Fresh rand_xoshiro v0.7.0
+       Fresh enum-as-inner v0.5.1
+       Fresh wide v0.7.33
+       Fresh heapless v0.8.0
+       Fresh rand v0.8.8
+       Fresh arrayvec v0.7.8
+       Fresh xxhash-rust v0.8.21
+       Fresh imbl-sized-chunks v0.2.0
+       Fresh lz4_flex v0.11.7
+       Fresh diff v0.1.13
+       Fresh yansi v1.0.1
+       Fresh ensure-cov v0.1.0
+       Fresh bytes v1.12.2
+       Fresh archery v1.2.3
+       Fresh loro_fractional_index v1.18.0
+       Fresh loro-delta v1.19.0
+       Fresh enum_dispatch v0.3.13
+       Fresh itertools v0.12.1
+       Fresh thread_local v1.1.10
+       Fresh md5 v0.7.0
+       Fresh imbl v7.0.2
+       Fresh pretty_assertions v1.4.1
+       Fresh loro-kv-store v1.19.1
+       Fresh loro-internal v1.19.2
+       Fresh anyhow v1.0.105
+       Fresh loro v1.19.1
+       Dirty l15-core v0.1.0 (/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/crates/l15-core): the file `crates/l15-core/src/lib.rs` has changed (1795911102.667205767s, 446006633ns after last build at 1795911102.221199134s)
+   Compiling l15-core v0.1.0 (/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/crates/l15-core)
+     Running `/home/blott/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc --crate-name l15_core --edition=2024 crates/l15-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent --emit=dep-info,link -C embed-bitcode=no -C debuginfo=line-tables-only --test --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=88a1c4cb3787f124 -C extra-filename=-e025e43afda763e5 --out-dir /mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/l15-core/e025e43afda763e5/out -C incremental=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/incremental -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/ahash/50d2691a2067c6e0/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/append-only-bytes/26ea2d282d32e121/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/arbitrary/1ff5daa37cc125fd/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/archery/8f3150de42384900/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/arrayvec/34e5ded4eb89855b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/arref/ac4a821a1a9122a3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/bytemuck/63f4caa25f80fcff/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/byteorder/8e6962067392958f/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/bytes/5016ae183e735bd3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/cfg-if/3cffaa557641e3b1/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/cobs/11e040e0a71eca52/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/derive_arbitrary/90e231b6dbe6a21e/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/diff/c5755e946906a1e5/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/either/725f5c3b68892ba4/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/ensure-cov/8f80003e5e8c4782/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/enum-as-inner/06c507cc125c1947/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/enum-as-inner/9177db6176085ea3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/enum_dispatch/d23617e850e85d68/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/equivalent/3a8a20f40cea50ed/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/generic-btree/515496e6dabb0710/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/getrandom/bcfcdb55e618a903/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/getrandom/ef18584d5bd54955/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/hash32/9a08d9f3c8027b44/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/hash32/f8e3e395b650790b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/hashbrown/18bb8fe0145f387a/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/heapless/2e5a95dfce808ac5/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/heapless/b3f386c618807dd8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/heapless/cfa6b331d73c7fe3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/imbl-sized-chunks/920a225c45e7383f/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/imbl/1bd42829d7b23e89/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/itertools/039cb3dccf9119af/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/itertools/65d73c94bc6bb1b9/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/itoa/f480c763303d990c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/leb128/2f8be44f5560b310/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/libc/da0d09416f1a9ec7/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/lock_api/4736b85aff6b1682/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-common/66974ed11c3a8bf8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-delta/dfa93957fa8b8070/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-internal/de5b9b7ae9dd1c54/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-kv-store/273fbab72ae08d95/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-rle/4f0d2a2d52c062de/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-thunderdome/0d0c5d3646df012c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro_fractional_index/4defe949b229db72/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/lz4_flex/8ae5bda98d9b3a86/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/md5/a03f3fa9048abb67/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/memchr/1cce686d69bfd8df/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/nonmax/dd47a051019f91b4/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-bigint/10abdd833d0d2ac2/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-complex/c6f71034c7e5b545/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-integer/256b049acb4efdc2/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-iter/bf7d97f193713414/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-rational/46cb23f6035922bd/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-traits/256ee67a56beee38/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num/98794fe39d76776e/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/once_cell/4449ca4f49ed5474/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/parking_lot/08bcbf5520ad4bca/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/parking_lot_core/b67abcae64921b15/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/pin-project-lite/0f70b909bbf8537c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/postcard/074a90ae0a86db90/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/ppv-lite86/fbf3a0ba98284671/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/pretty_assertions/8675f855a284f823/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/proc-macro2/23c349ebaff7ef90/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/quick_cache/0563fbb92cf99046/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand/b41e6d0c852eb450/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_chacha/8de399ad08a262e8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_core/390a3fb5da4e1ca9/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_core/e58677a6e76aa61b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_xoshiro/820c5e906ccb6eac/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rustc-hash/8388fb29a166b065/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/safe_arch/20eb23a655692af9/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/scopeguard/ef656bebfa24dbbe/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde/db96de0517cce099/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_columnar/c2010d83dbdbe6d5/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_columnar_derive/f4be562294cd9ac8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_core/a76be4abf0356a0b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_derive/59296e69b9c325e1/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_json/4b95be4d32be1ecb/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/smallvec/25f5804d6d8a8437/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/spin/665770ad3278a27c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/stable_deref_trait/400b821f8dc8caf8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror-impl/024ff269b977ea16/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror-impl/ab840ba338b53939/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror/52f27452270fe375/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror/bf9b9029e1548095/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thread_local/3aabe5c3b4796e10/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/tracing-attributes/788cd6ed74f24644/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/tracing-core/92582efbca5c9111/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/tracing/e22c0d1ce620043f/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/twox-hash/7b8b8bf2be3a3bf2/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/unicode-ident/4f8496e21f971570/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/wide/ac2f0dcc60c575fe/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/xxhash-rust/ad41e981e1593496/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/yansi/f740635b882f08aa/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/zerocopy/c810f1d69427db1b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/zmij/aa6f818ae97d8332/out --extern anyhow=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/anyhow/f557bd60b5afbe98/out/libanyhow-f557bd60b5afbe98.rlib --extern loro=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro/d7ef6f152b62cee4/out/libloro-d7ef6f152b62cee4.rlib --force-warn=unused_crate_dependencies`
+     Running `/home/blott/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc --crate-name l15_core --edition=2024 crates/l15-core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat,unused-externs-silent --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=line-tables-only --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=1da92f1bad5ba989 -C extra-filename=-46fdf9932164385d --out-dir /mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/l15-core/46fdf9932164385d/out -C incremental=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/incremental -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/ahash/50d2691a2067c6e0/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/append-only-bytes/26ea2d282d32e121/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/arbitrary/1ff5daa37cc125fd/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/archery/8f3150de42384900/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/arrayvec/34e5ded4eb89855b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/arref/ac4a821a1a9122a3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/bytemuck/63f4caa25f80fcff/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/byteorder/8e6962067392958f/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/bytes/5016ae183e735bd3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/cfg-if/3cffaa557641e3b1/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/cobs/11e040e0a71eca52/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/derive_arbitrary/90e231b6dbe6a21e/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/diff/c5755e946906a1e5/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/either/725f5c3b68892ba4/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/ensure-cov/8f80003e5e8c4782/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/enum-as-inner/06c507cc125c1947/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/enum-as-inner/9177db6176085ea3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/enum_dispatch/d23617e850e85d68/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/equivalent/3a8a20f40cea50ed/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/generic-btree/515496e6dabb0710/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/getrandom/bcfcdb55e618a903/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/getrandom/ef18584d5bd54955/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/hash32/9a08d9f3c8027b44/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/hash32/f8e3e395b650790b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/hashbrown/18bb8fe0145f387a/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/heapless/2e5a95dfce808ac5/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/heapless/b3f386c618807dd8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/heapless/cfa6b331d73c7fe3/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/imbl-sized-chunks/920a225c45e7383f/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/imbl/1bd42829d7b23e89/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/itertools/039cb3dccf9119af/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/itertools/65d73c94bc6bb1b9/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/itoa/f480c763303d990c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/leb128/2f8be44f5560b310/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/libc/da0d09416f1a9ec7/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/lock_api/4736b85aff6b1682/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-common/66974ed11c3a8bf8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-delta/dfa93957fa8b8070/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-internal/de5b9b7ae9dd1c54/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-kv-store/273fbab72ae08d95/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-rle/4f0d2a2d52c062de/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro-thunderdome/0d0c5d3646df012c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro_fractional_index/4defe949b229db72/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/lz4_flex/8ae5bda98d9b3a86/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/md5/a03f3fa9048abb67/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/memchr/1cce686d69bfd8df/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/nonmax/dd47a051019f91b4/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-bigint/10abdd833d0d2ac2/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-complex/c6f71034c7e5b545/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-integer/256b049acb4efdc2/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-iter/bf7d97f193713414/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-rational/46cb23f6035922bd/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num-traits/256ee67a56beee38/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/num/98794fe39d76776e/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/once_cell/4449ca4f49ed5474/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/parking_lot/08bcbf5520ad4bca/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/parking_lot_core/b67abcae64921b15/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/pin-project-lite/0f70b909bbf8537c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/postcard/074a90ae0a86db90/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/ppv-lite86/fbf3a0ba98284671/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/pretty_assertions/8675f855a284f823/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/proc-macro2/23c349ebaff7ef90/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/quick_cache/0563fbb92cf99046/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand/b41e6d0c852eb450/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_chacha/8de399ad08a262e8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_core/390a3fb5da4e1ca9/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_core/e58677a6e76aa61b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rand_xoshiro/820c5e906ccb6eac/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/rustc-hash/8388fb29a166b065/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/safe_arch/20eb23a655692af9/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/scopeguard/ef656bebfa24dbbe/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde/db96de0517cce099/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_columnar/c2010d83dbdbe6d5/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_columnar_derive/f4be562294cd9ac8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_core/a76be4abf0356a0b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_derive/59296e69b9c325e1/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/serde_json/4b95be4d32be1ecb/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/smallvec/25f5804d6d8a8437/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/spin/665770ad3278a27c/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/stable_deref_trait/400b821f8dc8caf8/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror-impl/024ff269b977ea16/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror-impl/ab840ba338b53939/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror/52f27452270fe375/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thiserror/bf9b9029e1548095/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/thread_local/3aabe5c3b4796e10/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/tracing-attributes/788cd6ed74f24644/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/tracing-core/92582efbca5c9111/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/tracing/e22c0d1ce620043f/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/twox-hash/7b8b8bf2be3a3bf2/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/unicode-ident/4f8496e21f971570/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/wide/ac2f0dcc60c575fe/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/xxhash-rust/ad41e981e1593496/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/yansi/f740635b882f08aa/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/zerocopy/c810f1d69427db1b/out -L dependency=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/zmij/aa6f818ae97d8332/out --extern anyhow=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/anyhow/f557bd60b5afbe98/out/libanyhow-f557bd60b5afbe98.rmeta --extern loro=/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/loro/d7ef6f152b62cee4/out/libloro-d7ef6f152b62cee4.rmeta --force-warn=unused_crate_dependencies`
+warning: unused variable: `bytes`
+   --> crates/l15-core/src/lib.rs:116:39
+    |
+116 |     pub fn import_complete(&mut self, bytes: &[u8]) -> Result<bool> {
+    |                                       ^^^^^ help: if this is intentional, prefix it with an underscore: `_bytes`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `l15-core` (lib) generated 1 warning (run `cargo fix --lib -p l15-core` to apply 1 suggestion)
+warning: `l15-core` (lib test) generated 1 warning (1 duplicate)
+    Finished `mutants` profile [unoptimized + debuginfo] target(s) in 0.34s
+  Executable `/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/l15-core/e025e43afda763e5/out/l15_core-e025e43afda763e5`
+
+*** result: Success
+
+*** /home/blott/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo test --profile=mutants --verbose --package=l15-core@0.1.0
+       Fresh unicode-ident v1.0.27
+       Fresh autocfg v1.5.1
+       Fresh cfg-if v1.0.5
+       Fresh proc-macro2 v1.0.107
+       Fresh byteorder v1.5.0
+       Fresh scopeguard v1.2.0
+       Fresh stable_deref_trait v1.2.1
+       Fresh semver v1.0.28
+       Fresh ident_case v1.0.1
+       Fresh either v1.19.0
+       Fresh quote v1.0.47
+       Fresh serde_core v1.0.229
+       Fresh libc v0.2.191
+       Fresh lock_api v0.4.14
+       Fresh rustc_version v0.4.1
+       Fresh fnv v1.0.7
+       Fresh strsim v0.11.1
+       Fresh once_cell v1.21.4
+       Fresh hash32 v0.2.1
+       Fresh itertools v0.11.0
+       Fresh syn v3.0.10
+       Fresh syn v2.0.119
+       Fresh num-traits v0.2.19
+       Fresh zerocopy v0.8.66
+       Fresh spin v0.9.9
+       Fresh version_check v0.9.5
+       Fresh getrandom v0.2.17
+       Fresh serde_derive v1.0.229
+       Fresh num-integer v0.1.47
+       Fresh thiserror-impl v2.0.21
+       Fresh darling_core v0.20.11
+       Fresh num-complex v0.4.6
+       Fresh thiserror-impl v1.0.69
+       Fresh hash32 v0.3.1
+       Fresh serde v1.0.229
+       Fresh thiserror v2.0.21
+       Fresh darling_macro v0.20.11
+       Fresh num-bigint v0.4.8
+       Fresh num-iter v0.1.46
+       Fresh rustc-hash v2.1.3
+       Fresh getrandom v0.4.3
+       Fresh thiserror v1.0.69
+       Fresh zmij v1.0.23
+       Fresh smallvec v1.16.6
+       Fresh darling v0.20.11
+       Fresh heapless v0.7.17
+       Fresh num-rational v0.4.2
+       Fresh cobs v0.3.0
+       Fresh ppv-lite86 v0.2.21
+       Fresh derive_arbitrary v1.5.0
+       Fresh rand_core v0.6.4
+       Fresh memchr v2.8.3
+       Fresh serde_columnar_derive v0.3.7
+       Fresh postcard v1.2.0
+       Fresh num v0.4.3
+       Fresh parking_lot_core v0.9.12
+       Fresh bytemuck v1.25.2
+       Fresh heck v0.5.0
+       Fresh equivalent v1.0.3
+       Fresh itoa v1.0.19
+       Fresh append-only-bytes v0.1.12
+       Fresh syn v1.0.109
+       Fresh heapless v0.9.4
+       Fresh arbitrary v1.5.0
+       Fresh rand_chacha v0.3.1
+       Fresh safe_arch v0.7.4
+       Fresh serde_json v1.0.154
+       Fresh serde_columnar v0.3.14
+       Fresh parking_lot v0.12.5
+       Fresh enum-as-inner v0.6.1
+       Fresh loro-rle v1.6.0
+       Fresh ahash v0.8.14
+       Fresh tracing-attributes v0.1.31
+       Fresh tracing-core v0.1.36
+       Fresh heck v0.4.1
+       Fresh leb128 v0.2.7
+       Fresh hashbrown v0.16.1
+       Fresh rand_core v0.9.5
+       Fresh nonmax v0.5.5
+       Fresh arref v0.1.0
+       Fresh twox-hash v2.1.5
+       Fresh loro-thunderdome v0.6.2
+       Fresh pin-project-lite v0.2.18
+       Fresh heapless v0.8.0
+       Fresh quick_cache v0.6.24
+       Fresh wide v0.7.33
+       Fresh enum-as-inner v0.5.1
+       Fresh rand v0.8.8
+       Fresh imbl-sized-chunks v0.2.0
+       Fresh ensure-cov v0.1.0
+       Fresh rand_xoshiro v0.7.0
+       Fresh lz4_flex v0.11.7
+       Fresh generic-btree v0.10.8
+       Fresh loro-common v1.19.0
+       Fresh tracing v0.1.44
+       Fresh archery v1.2.3
+       Fresh bytes v1.12.2
+       Fresh xxhash-rust v0.8.21
+       Fresh diff v0.1.13
+       Fresh arrayvec v0.7.8
+       Fresh yansi v1.0.1
+       Fresh loro_fractional_index v1.18.0
+       Fresh enum_dispatch v0.3.13
+       Fresh pretty_assertions v1.4.1
+       Fresh imbl v7.0.2
+       Fresh loro-delta v1.19.0
+       Fresh loro-kv-store v1.19.1
+       Fresh itertools v0.12.1
+       Fresh thread_local v1.1.10
+       Fresh md5 v0.7.0
+       Fresh loro-internal v1.19.2
+       Fresh loro v1.19.1
+       Fresh anyhow v1.0.105
+warning: unused variable: `bytes`
+   --> crates/l15-core/src/lib.rs:116:39
+    |
+116 |     pub fn import_complete(&mut self, bytes: &[u8]) -> Result<bool> {
+    |                                       ^^^^^ help: if this is intentional, prefix it with an underscore: `_bytes`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `l15-core` (lib) generated 1 warning (run `cargo fix --lib -p l15-core` to apply 1 suggestion)
+warning: `l15-core` (lib test) generated 1 warning (1 duplicate)
+       Fresh l15-core v0.1.0 (/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/crates/l15-core)
+    Finished `mutants` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running `/mnt/secondary-nvme/code/level-15/.worktrees/r2-store-api/target/mutants-tmp/cargo-mutants-r2-store-api-27NuSl.tmp/target/mutants/build/l15-core/e025e43afda763e5/out/l15_core-e025e43afda763e5`
+
+running 13 tests
+test tests::peer_id_keeps_the_random_bits_and_clears_the_top_one ... ok
+test tests::links_escapes_and_exact_backtick_runs ... ok
+test tests::links_cases ... ok
+test tests::card_links_reads_the_body ... ok
+test tests::title_replace_and_delete ... ok
+test tests::import_complete_flags_updates_with_missing_dependencies ... FAILED
+test tests::version_tracks_edits_so_exports_are_incremental ... ok
+test tests::snapshot_roundtrip ... ok
+test tests::from_updates_ignores_order_and_duplicates ... ok
+test tests::concurrent_set_title_is_last_writer_wins ... ok
+test tests::concurrent_edits_converge ... ok
+test tests::body_cursor_follows_its_logical_position ... ok
+test tests::legacy_text_title_loads_and_migrates_on_set ... ok
+
+failures:
+
+---- tests::import_complete_flags_updates_with_missing_dependencies stdout ----
+
+thread 'tests::import_complete_flags_updates_with_missing_dependencies' (2103233) panicked at crates/l15-core/src/lib.rs:254:9:
+assertion failed: b.import_complete(&first).unwrap()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::import_complete_flags_updates_with_missing_dependencies
+
+test result: FAILED. 12 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p l15-core --lib`
+
+*** result: Failure(101)

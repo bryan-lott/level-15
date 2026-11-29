@@ -391,3 +391,23 @@ async fn limit_counts_json_escaping() {
     .await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[test]
+fn card_limit_leaves_headroom_under_mcps_one_mib_cap() {
+    let mib = 1 << 20;
+    assert!(
+        MAX_CARD_JSON <= mib - (32 << 10),
+        "headroom for MCP framing"
+    );
+    assert!(MAX_CARD_JSON >= mib - (256 << 10), "not needlessly small");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_feed_that_errors_at_once_is_resubscribed_at_most_once_per_retry_delay() {
+    let store = Arc::new(TestStore::default());
+    store.always_err_feed.store(true, SeqCst);
+    let _app = l15_api::app_with(store.clone(), "operator", cfg()).await;
+    sleep_ms(1_000).await;
+    let n = store.subscribe_calls.load(SeqCst);
+    assert!((9..=12).contains(&n), "one subscribe per 100 ms, got {n}");
+}
