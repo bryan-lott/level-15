@@ -1,5 +1,5 @@
 //! `POST /cards/{id}/updates`: append a raw Loro update.
-use crate::{ApiError, AppState, load_card};
+use crate::{ApiError, AppState, check_card_size, load_card};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -33,9 +33,18 @@ pub async fn handler(
     };
 
     // Validate and merge update
-    if let Err(e) = card.import(&body) {
-        return Err(ApiError::BadRequest(format!("invalid Loro update: {e:#}")));
+    match card.import_complete(&body) {
+        Ok(true) => {}
+        Ok(false) => {
+            // Loro would hold these ops back forever: they would never show in the card.
+            return Err(ApiError::Conflict(
+                "update depends on history this card doesn't have; send it with its dependencies"
+                    .into(),
+            ));
+        }
+        Err(e) => return Err(ApiError::BadRequest(format!("invalid Loro update: {e:#}"))),
     }
+    check_card_size(&id, &card)?;
 
     // Append to store
     st.store.append(&id, &st.author, &body).await?;
@@ -43,7 +52,11 @@ pub async fn handler(
     // Reindex now so the writer can search its own write immediately. The indexer reloads the
     // card under a per-card lock rather than using `card` above, so concurrent updates (and the
     // feed-driven worker) can't commit a stale index entry over a fresher one.
-    st.indexer.reindex(st.store.as_ref(), &id).await?;
+    // The blob is durable, so a failed index write isn't the client's error; the reindex worker
+    // retries the card from the change feed or a sweep.
+    if let Err(e) = st.indexer.reindex(st.store.as_ref(), &id).await {
+        eprintln!("post_update: card {id} updated but not indexed yet: {e:?}");
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

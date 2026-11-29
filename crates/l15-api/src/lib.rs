@@ -204,11 +204,15 @@ async fn reindex_worker(
     let mut retry_all = false; // the due sweep also retries failing and quarantined cards
     let mut delay = cfg.retry_delay; // pause after a failed listing
     let mut last_sweep = Instant::now();
+    let mut last_subscribe = Instant::now();
     loop {
         let mut stream = match feed.take() {
             Some(f) => f,
             None => match store.subscribe().await {
-                Ok(f) => f,
+                Ok(f) => {
+                    last_subscribe = Instant::now();
+                    f
+                }
                 Err(e) => {
                     eprintln!("reindex: subscribe failed: {e:#}");
                     tokio::time::sleep(delay).await;
@@ -217,18 +221,19 @@ async fn reindex_worker(
                 }
             },
         };
+        let mut feed_failed = false;
         loop {
             let now = Instant::now();
             if sweep_due.is_some_and(|t| t <= now) {
                 last_sweep = now;
                 if sweep(store.as_ref(), &indexer, &cfg, &mut fails, retry_all).await {
                     sweep_due = None;
+                    retry_all = false; // only a completed sweep has retried everything
                     delay = cfg.retry_delay;
                 } else {
                     sweep_due = Some(Instant::now() + delay);
                     delay = backoff(delay, &cfg);
                 }
-                retry_all = false;
             }
             for id in fails.due(Instant::now()) {
                 if let Err(e) = indexer.reindex(store.as_ref(), &id).await {
@@ -263,6 +268,7 @@ async fn reindex_worker(
                     }
                     Err(e) => {
                         eprintln!("reindex: change feed error, sweep scheduled: {e:#}");
+                        feed_failed = true;
                         // Rate limit: at most one sweep per retry_delay, however many errors.
                         let at = Instant::now().max(last_sweep + cfg.retry_delay);
                         sweep_due = Some(sweep_due.map_or(at, |d| d.min(at)));
@@ -271,16 +277,28 @@ async fn reindex_worker(
                 item = stream.next().now_or_never().flatten();
             }
             for id in pending {
-                // A new event gives a quarantined card a fresh start.
-                fails.clear(&id);
-                if let Err(e) = indexer.reindex(store.as_ref(), &id).await {
-                    fails.fail(&id, &e, &cfg);
+                // A new event retries even a quarantined card, but only a success clears its
+                // failure count, so a card that keeps failing does reach quarantine.
+                match indexer.reindex(store.as_ref(), &id).await {
+                    Ok(()) => fails.clear(&id),
+                    Err(e) => fails.fail(&id, &e, &cfg),
                 }
             }
+            if feed_failed {
+                // A live query can die and leave its stream open and silent: drop it and
+                // subscribe afresh, at most once per `retry_delay`.
+                break;
+            }
         }
-        eprintln!("reindex: change feed ended, resubscribing");
-        sweep_due = Some(Instant::now());
-        tokio::time::sleep(cfg.retry_delay).await;
+        if feed_failed {
+            // The error handler already scheduled a (rate-limited) sweep.
+            eprintln!("reindex: change feed failed, resubscribing");
+            tokio::time::sleep_until(last_subscribe + cfg.retry_delay).await;
+        } else {
+            eprintln!("reindex: change feed ended, resubscribing");
+            sweep_due = Some(Instant::now());
+            tokio::time::sleep(cfg.retry_delay).await;
+        }
     }
 }
 
@@ -408,6 +426,28 @@ async fn reindex_id(store: &dyn Store, id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Largest JSON a card may serialize to in `GET /cards/{id}` (see [`card_view`]). MCP caps tool
+/// responses at 1 MiB, so this leaves 64 KiB for its framing and untrusted-content labels.
+pub const MAX_CARD_JSON: usize = (1 << 20) - (64 << 10);
+
+/// The JSON `GET /cards/{id}` returns for a merged card.
+pub fn card_view(id: &str, card: &Card) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "title": card.title(),
+        "body": card.body(),
+        "links": card.links(),
+    })
+}
+
+/// 413 unless `card`'s JSON ([`card_view`]) fits in [`MAX_CARD_JSON`].
+pub fn check_card_size(id: &str, card: &Card) -> Result<(), ApiError> {
+    if serde_json::to_vec(&card_view(id, card))?.len() > MAX_CARD_JSON {
+        return Err(ApiError::PayloadTooLarge);
+    }
+    Ok(())
+}
+
 /// Load every blob of `id` and merge them. `None` if the card has no blobs (doesn't exist).
 pub async fn load_card(store: &dyn Store, id: &str) -> Result<Option<Card>, ApiError> {
     let blobs = store.load(id).await?;
@@ -461,11 +501,13 @@ fn loopback_authority(a: &str, port: u16) -> bool {
         .any(|n| a == format!("{n}:{port}"))
 }
 
-/// Any handler error: 400 for bad input, 404, 415, otherwise 500 with a generic message and id.
+/// Any handler error: 400 for bad input, 404, 409, 413, 415, otherwise 500 with a generic message and id.
 #[derive(Debug)]
 pub enum ApiError {
     BadRequest(String),
     NotFound,
+    Conflict(String),
+    PayloadTooLarge,
     UnsupportedMediaType,
     Internal(anyhow::Error),
 }
@@ -481,6 +523,12 @@ impl IntoResponse for ApiError {
         match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
             ApiError::NotFound => StatusCode::NOT_FOUND.into_response(),
+            ApiError::Conflict(m) => (StatusCode::CONFLICT, m).into_response(),
+            ApiError::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("card would exceed {MAX_CARD_JSON} bytes of JSON"),
+            )
+                .into_response(),
             ApiError::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
             ApiError::Internal(e) => {
                 let id = uuid::Uuid::new_v4();
