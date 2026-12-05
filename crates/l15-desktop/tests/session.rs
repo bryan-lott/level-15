@@ -1064,6 +1064,10 @@ async fn a_backlink_whose_title_cannot_be_fetched_is_not_shown_blank() {
     remote_edit(&api, &b, |c| c.set_title("Beta 2").unwrap()).await;
     s.on_change(&Change::CardChanged(b.clone())).await;
     assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+    // A title that comes back blank is no title either.
+    remote_edit(&api, &b, |c| c.set_title("").unwrap()).await;
+    s.on_change(&Change::CardChanged(b.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
 }
 
 #[tokio::test]

@@ -343,8 +343,8 @@ impl Session {
             // Never push an empty title. A title being typed keeps showing as typed.
             match live.set_title("Untitled") {
                 Err(e) => title_fault = Some(e),
-                Ok(()) if !self.app.titling => self.app.remote_title("Untitled"),
-                Ok(()) => {}
+                // (`remote_title` leaves a field that has focus as typed.)
+                Ok(()) => self.app.remote_title("Untitled"),
             }
         }
         let pushed = live.push().await;

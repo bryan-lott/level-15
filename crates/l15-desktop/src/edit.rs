@@ -438,6 +438,64 @@ mod tests {
     }
 
     #[test]
+    fn map_cursor_steps_over_every_hunk_in_turn() {
+        // Two inserts: "XX" at 0 and "YY" at 5 (old coordinates).
+        let hs = [e(0, 0, "XX"), e(5, 0, "YY")];
+        let got: Vec<usize> = (0..=8).map(|c| map_cursor(c, &hs)).collect();
+        // A cursor at an insert point stays before it: 0 stays, 5 -> 7 (after the first).
+        assert_eq!(got, vec![0, 3, 4, 5, 6, 7, 10, 11, 12]);
+        // A delete then an insert: "ab" deleted at 0, "Z" inserted at 5.
+        let hs = [e(0, 2, ""), e(5, 0, "Z")];
+        let got: Vec<usize> = (0..=8).map(|c| map_cursor(c, &hs)).collect();
+        assert_eq!(got, vec![0, 0, 0, 1, 2, 3, 5, 6, 7]);
+        assert_eq!(map_cursor(4, &[]), 4);
+    }
+
+    /// Fewest inserted + deleted chars that turn `a` into `b`: n + m - 2 * LCS.
+    fn optimal_cost(a: &str, b: &str) -> usize {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+        for i in 0..a.len() {
+            for j in 0..b.len() {
+                lcs[i + 1][j + 1] = if a[i] == b[j] {
+                    lcs[i][j] + 1
+                } else {
+                    lcs[i][j + 1].max(lcs[i + 1][j])
+                };
+            }
+        }
+        a.len() + b.len() - 2 * lcs[a.len()][b.len()]
+    }
+
+    #[test]
+    fn hunks_are_minimal_and_reproduce_the_text_for_many_small_strings() {
+        // A fixed pseudo-random sequence (an LCG) over a three-letter alphabet.
+        let mut seed = 12345u32;
+        fn next(seed: &mut u32, m: u32) -> u32 {
+            *seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (*seed >> 16) % m
+        }
+        fn word(seed: &mut u32, len: u32) -> String {
+            (0..len)
+                .map(|_| ['a', 'b', 'c'][next(seed, 3) as usize])
+                .collect()
+        }
+        for _ in 0..600 {
+            let (la, lb) = (next(&mut seed, 13), next(&mut seed, 13));
+            let (a, b) = (word(&mut seed, la), word(&mut seed, lb));
+            let hs = hunks(&a, &b);
+            assert_eq!(run_all(&a, &hs), b, "{a:?} -> {b:?}: {hs:?}");
+            let cost: usize = hs.iter().map(|h| h.del + h.ins.chars().count()).sum();
+            assert_eq!(cost, optimal_cost(&a, &b), "{a:?} -> {b:?}: {hs:?}");
+            // Hunks are ascending and apart (a kept char between neighbours).
+            assert!(
+                hs.windows(2).all(|w| w[0].pos + w[0].del < w[1].pos),
+                "{a:?} -> {b:?}: {hs:?}"
+            );
+        }
+    }
+
+    #[test]
     fn utf16_conversions() {
         let t = "a😀é";
         assert_eq!(utf16_from_char(t, 0), 0);
