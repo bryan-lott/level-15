@@ -58,25 +58,44 @@ impl Session {
         }
     }
 
-    async fn refresh_backlinks(&mut self) {
+    /// Refresh the backlinks of the open card. Titles already known are kept; only new rows,
+    /// and `changed` (a card that was just edited), are fetched. A card whose title cannot be
+    /// fetched shows its id, never an empty row.
+    async fn refresh_backlinks(&mut self, changed: Option<&str>) {
         let Some(id) = self.live.as_ref().map(|l| l.id().to_string()) else {
             return;
         };
-        let mut out = Vec::new();
         match self.client.backlinks(&id).await {
             Ok(ids) => {
+                let known = std::mem::take(&mut self.app.backlinks);
+                let mut out = Vec::new();
                 for b in ids {
-                    let title = self
-                        .client
-                        .get(&b)
-                        .await
-                        .map(|c| c.title)
-                        .unwrap_or_default();
+                    let cached = known.iter().find(|(i, t)| *i == b && *t != b);
+                    let title = match cached {
+                        Some((_, t)) if changed != Some(b.as_str()) => t.clone(),
+                        _ => match self.client.get(&b).await {
+                            Ok(c) if !c.title.trim().is_empty() => c.title,
+                            _ => cached.map_or_else(|| b.clone(), |(_, t)| t.clone()),
+                        },
+                    };
                     out.push((b, title));
                 }
                 self.app.backlinks = out;
             }
             Err(e) => self.app.status = format!("backlinks failed: {e}"),
+        }
+    }
+
+    /// Whether a change to card `changed` can alter the open card's backlinks: it is the open
+    /// card, a card listed as linking to it, or a card that links to it now. One GET decides;
+    /// if that fails, assume yes.
+    async fn touches_backlinks(&self, open: &str, changed: &str) -> bool {
+        if changed == open || self.app.backlinks.iter().any(|(id, _)| id == changed) {
+            return true;
+        }
+        match self.client.get(changed).await {
+            Ok(c) => c.links.iter().any(|l| l == open),
+            Err(_) => true,
         }
     }
 
@@ -90,7 +109,7 @@ impl Session {
             Ok(live) => {
                 self.app.open(Editor::new(id, &live.title(), &live.body()));
                 self.live = Some(live);
-                self.refresh_backlinks().await;
+                self.refresh_backlinks(None).await;
                 true
             }
             Err(e) => {
@@ -231,11 +250,22 @@ impl Session {
     }
 
     /// Handle an item from the change stream: merge into the open card, refresh views. A gap
-    /// or reconnect re-pulls the open card even if no event names it.
+    /// or reconnect re-pulls the open card even if no event names it. The backlinks are only
+    /// refreshed when the change can alter them.
     pub async fn on_change(&mut self, change: &Change) {
         self.merge(change).await;
         self.refresh_list().await;
-        self.refresh_backlinks().await;
+        let Some(open) = self.live.as_ref().map(|l| l.id().to_string()) else {
+            return;
+        };
+        match change {
+            Change::CardChanged(id) => {
+                if self.touches_backlinks(&open, id).await {
+                    self.refresh_backlinks(Some(id)).await;
+                }
+            }
+            Change::Resync | Change::Reconnected => self.refresh_backlinks(None).await,
+        }
     }
 
     /// Pull the open card again after a pull failed (`resync_deadline` has passed).
@@ -245,7 +275,7 @@ impl Session {
         }
         self.merge(&Change::Resync).await;
         if self.resync_at.is_none() {
-            self.refresh_backlinks().await;
+            self.refresh_backlinks(None).await;
         }
     }
 }
