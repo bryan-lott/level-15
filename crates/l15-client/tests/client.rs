@@ -321,6 +321,7 @@ async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
     let id = c.create("T", "base").await.unwrap();
     let mut open = LiveCard::open(c.clone(), &id).await.unwrap();
     let mut writer = LiveCard::open(c.clone(), &id).await.unwrap();
+    let c2 = c.clone();
     let mut ch = Box::pin(c.changes());
     // Connect, then make the feed drop the event for the next write.
     let driver = tokio::spawn(async move {
@@ -328,8 +329,6 @@ async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
         gaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         writer.insert(4, "!").unwrap();
         writer.push().await.unwrap();
-        // A later write comes through as a normal event.
-        c.create("later", "").await.unwrap()
     });
     let got = timeout(T, ch.next()).await.unwrap().unwrap();
     assert_eq!(got, Change::Resync, "gap must be surfaced, not skipped");
@@ -338,7 +337,12 @@ async fn server_resync_event_reaches_consumer_and_repulls_open_card() {
     assert_eq!(open.body(), "base");
     assert!(open.apply(&got).await.unwrap());
     assert_eq!(open.body(), "base!");
-    let later = driver.await.unwrap();
+    driver.await.unwrap();
+    // The server closes the feed after a resync; the client reconnects (and must re-pull again).
+    let got = timeout(T, ch.next()).await.unwrap().unwrap();
+    assert_eq!(got, Change::Reconnected);
+    // A write after that comes through as a normal event.
+    let later = c2.create("later", "").await.unwrap();
     assert_eq!(
         timeout(T, ch.next()).await.unwrap().unwrap(),
         Change::CardChanged(later)

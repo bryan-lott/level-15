@@ -114,13 +114,13 @@ impl Surr {
         db.use_ns("l15").use_db("l15").await?;
         db.query(SCHEMA).await?.check()?;
         // `card` (one record per card id, written by `append`) is what `list_cards` pages over.
-        // Blobs written before it existed have no record: backfill once, when it is empty.
+        // Blobs written before it existed, or whose `card` row was lost, have no record. Fill in
+        // the missing rows on every connect: `INSERT IGNORE` skips existing ids, so it is
+        // idempotent and safe when two instances connect at once.
         db.query(
-            "IF array::len((SELECT VALUE id FROM card LIMIT 1)) = 0 {
-                 FOR $c IN (SELECT VALUE card FROM blob GROUP BY card) {
-                     UPSERT type::record('card', $c) SET name = $c RETURN NONE;
-                 };
-             };",
+            "INSERT IGNORE INTO card (
+                 SELECT type::record('card', card) AS id, card AS name FROM blob GROUP BY card
+             );",
         )
         .await?
         .check()?;
@@ -290,6 +290,7 @@ mod tests {
             eprintln!("skipped: L15_SURREAL unset");
             return;
         };
+        let _lock = DB_LOCK.lock().await;
         let creds = Credentials::from_env().unwrap();
         let id = format!("backfill-{}", uuid::Uuid::new_v4().simple());
         let s = Surr::connect(&addr, &creds).await.unwrap();
@@ -304,6 +305,92 @@ mod tests {
         // Paging resumes strictly after the cursor.
         let after = s.list_cards(Some(&id), 100_000).await.unwrap();
         assert!(after.iter().all(|c| *c > id));
+    }
+
+    /// The dev DB is shared and several tests wipe the `card` table: run them one at a time.
+    static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn dev_db() -> Option<(String, Credentials)> {
+        let Ok(addr) = std::env::var("L15_SURREAL") else {
+            eprintln!("skipped: L15_SURREAL unset");
+            return None;
+        };
+        Some((addr, Credentials::from_env().unwrap()))
+    }
+
+    /// Needs the dev DB; skipped otherwise.
+    #[tokio::test]
+    async fn connect_backfills_cards_missing_beside_existing_card_rows() {
+        let _lock = DB_LOCK.lock().await;
+        let Some((addr, creds)) = dev_db() else {
+            return;
+        };
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let (a, b, c) = (
+            format!("bf-{tag}-a"),
+            format!("bf-{tag}-b"),
+            format!("bf-{tag}-c"),
+        );
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        s.append(&a, "t", b"x").await.unwrap();
+        s.append(&b, "t", b"x").await.unwrap();
+        s.db.query("DELETE card").await.unwrap().check().unwrap();
+        // The `card` table is no longer empty, but A and B have no row.
+        s.append(&c, "t", b"x").await.unwrap();
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        let all = s.list_cards(None, 100_000).await.unwrap();
+        for id in [&a, &b, &c] {
+            assert_eq!(all.iter().filter(|x| *x == id).count(), 1, "{id}");
+        }
+    }
+
+    /// Needs the dev DB; skipped otherwise.
+    #[tokio::test]
+    async fn concurrent_connects_both_succeed_without_duplicate_cards() {
+        let _lock = DB_LOCK.lock().await;
+        let Some((addr, creds)) = dev_db() else {
+            return;
+        };
+        let id = format!("race-{}", uuid::Uuid::new_v4().simple());
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        s.append(&id, "t", b"x").await.unwrap();
+        s.db.query("DELETE card").await.unwrap().check().unwrap();
+        let (x, y) = tokio::join!(Surr::connect(&addr, &creds), Surr::connect(&addr, &creds));
+        let (x, _y) = (x.unwrap(), y.unwrap());
+        let all = x.list_cards(None, 100_000).await.unwrap();
+        assert_eq!(all.iter().filter(|c| **c == id).count(), 1);
+    }
+
+    /// Needs the dev DB; skipped otherwise.
+    #[tokio::test]
+    async fn list_cards_pages_one_at_a_time_in_order() {
+        let _lock = DB_LOCK.lock().await;
+        let Some((addr, creds)) = dev_db() else {
+            return;
+        };
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let ids: Vec<String> = (0..5).map(|i| format!("pg-{tag}-{i}")).collect();
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        for id in ids.iter().rev() {
+            s.append(id, "t", b"x").await.unwrap();
+        }
+        // Other tests share the DB, so walk from just before our ids until they run out.
+        let start = format!("pg-{tag}");
+        let mut after = start.clone();
+        let mut seen = Vec::new();
+        loop {
+            let page = s.list_cards(Some(&after), 1).await.unwrap();
+            assert!(page.len() <= 1);
+            let Some(id) = page.into_iter().next() else {
+                break;
+            };
+            if !id.starts_with(&start) {
+                break;
+            }
+            after = id.clone();
+            seen.push(id);
+        }
+        assert_eq!(seen, ids);
     }
 
     #[test]

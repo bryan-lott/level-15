@@ -110,6 +110,13 @@ impl Card {
         Ok(())
     }
 
+    /// Like [`import`](Self::import), and reports whether the blob is *complete*: `false` when
+    /// some of its ops depend on history this card doesn't have, so Loro holds them back and
+    /// they don't show in the card.
+    pub fn import_complete(&mut self, bytes: &[u8]) -> Result<bool> {
+        Ok(self.doc.import(bytes)?.pending.is_none())
+    }
+
     /// The whole document as one blob (used by compaction).
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         Ok(self.doc.export(ExportMode::Snapshot)?)
@@ -226,6 +233,27 @@ mod tests {
     fn sync(from: &Card, to: &mut Card) {
         to.import(&from.export_since(&to.version()).unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn import_complete_flags_updates_with_missing_dependencies() {
+        let mut a = Card::new(1);
+        a.insert(0, "one").unwrap();
+        let v1 = a.version();
+        a.insert(3, " two").unwrap();
+        let v2 = a.version();
+        a.insert(7, " three").unwrap();
+        let (first, second, third) = (
+            a.export_since(&Card::new(9).version()).unwrap(),
+            a.export_since(&v1).unwrap(),
+            a.export_since(&v2).unwrap(),
+        );
+        let mut b = Card::new(2);
+        assert!(!b.import_complete(&third).unwrap(), "needs the middle edit");
+        assert_eq!(b.body(), "");
+        assert!(b.import_complete(&first).unwrap());
+        assert!(b.import_complete(&second).unwrap());
+        assert_eq!(b.body(), "one two three");
     }
 
     #[test]

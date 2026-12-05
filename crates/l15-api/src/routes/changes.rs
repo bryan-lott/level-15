@@ -13,11 +13,21 @@ pub async fn handler(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     // Subscribe before returning, so no change made after the response starts is missed.
     let feed = st.store.subscribe().await?;
-    let events = feed.filter_map(|r| async move {
-        match r {
-            Ok(id) => Some(Ok(Event::default().data(id))),
-            // A lagging/broken feed item: tell the client to resync everything.
-            Err(e) => Some(Ok(Event::default().event("resync").data(format!("{e:#}")))),
+    // A broken feed item ends the stream after a `resync` event: the live query behind it may be
+    // dead yet silent, so the client must reconnect (and refetch everything) rather than wait.
+    let events = futures::stream::unfold((feed, false), |(mut feed, done)| async move {
+        if done {
+            return None;
+        }
+        match feed.next().await? {
+            Ok(id) => Some((Ok(Event::default().data(id)), (feed, false))),
+            Err(e) => {
+                eprintln!("changes: feed error, telling the client to resync: {e:#}");
+                let ev = Event::default()
+                    .event("resync")
+                    .data("change feed interrupted");
+                Some((Ok(ev), (feed, true)))
+            }
         }
     });
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))

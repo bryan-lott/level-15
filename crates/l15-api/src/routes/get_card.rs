@@ -1,10 +1,10 @@
 //! `GET /cards/{id}`: return merged card.
-use crate::{ApiError, AppState, load_card};
+use crate::{ApiError, AppState, card_view, load_card};
 use axum::{
     Json,
     extract::{Path, State},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub async fn handler(
     State(st): State<AppState>,
@@ -17,11 +17,5 @@ pub async fn handler(
         None => return Err(ApiError::NotFound),
     };
     // Build JSON response.
-    let body = Json(json!({
-        "id": id,
-        "title": card.title(),
-        "body": card.body(),
-        "links": card.links(),
-    }));
-    Ok(body)
+    Ok(Json(card_view(&id, &card)))
 }
