@@ -181,10 +181,7 @@ impl Session {
                 // once, as a single edit.
                 let raw = live.body();
                 let body = edit::normalize_newlines(&raw);
-                let fixed = match edit::diff(&raw, &body) {
-                    Some(e) => Some(edit::apply(&mut live, &e)),
-                    None => None,
-                };
+                let fixed = edit::diff(&raw, &body).map(|e| edit::apply(&mut live, &e));
                 self.app.open(Editor::new(id, &live.title(), &live.body()));
                 self.live = Some(live);
                 self.resync_at = None;
