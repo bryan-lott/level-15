@@ -269,9 +269,10 @@ async fn reindex_worker(
                     Err(e) => {
                         eprintln!("reindex: change feed error, sweep scheduled: {e:#}");
                         feed_failed = true;
-                        // Rate limit: at most one sweep per retry_delay, however many errors.
-                        let at = Instant::now().max(last_sweep + cfg.retry_delay);
-                        sweep_due = Some(sweep_due.map_or(at, |d| d.min(at)));
+                        // The sweep runs after the resubscribe below, which waits until
+                        // `retry_delay` after the last subscribe: that wait is the rate limit
+                        // (at most one sweep per retry_delay, however many errors).
+                        sweep_due = Some(Instant::now());
                     }
                 }
                 item = stream.next().now_or_never().flatten();
