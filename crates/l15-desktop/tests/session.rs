@@ -545,3 +545,523 @@ async fn a_change_to_another_card_only_refreshes_the_list() {
     assert!(s.app.editor.as_ref().unwrap().pending.is_none());
     assert!(s.app.list.hits.iter().any(|h| h.id == other));
 }
+
+// ---- Review 2 -------------------------------------------------------------------------------
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use l15_desktop::session::{MAX_WAIT, RESYNC_MAX, RESYNC_MIN};
+use l15_desktop::state::Msg;
+
+/// An API in front of which every request is logged ("GET /cards/x") and chosen ones fail.
+#[derive(Default)]
+struct Spy {
+    log: Mutex<Vec<String>>,
+    /// (request line, how many more times it fails).
+    fail: Mutex<Vec<(String, usize)>>,
+}
+
+impl Spy {
+    fn count(&self, line: &str) -> usize {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| *l == line)
+            .count()
+    }
+    fn count_prefix(&self, prefix: &str) -> usize {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with(prefix))
+            .count()
+    }
+    fn clear(&self) {
+        self.log.lock().unwrap().clear();
+    }
+    fn fail(&self, line: String, times: usize) {
+        self.fail.lock().unwrap().push((line, times));
+    }
+}
+
+async fn spy_mw(State(spy): State<Arc<Spy>>, req: Request, next: Next) -> Response {
+    let line = format!("{} {}", req.method(), req.uri().path());
+    let fails = {
+        spy.log.lock().unwrap().push(line.clone());
+        let mut fail = spy.fail.lock().unwrap();
+        match fail.iter_mut().find(|(l, n)| *l == line && *n > 0) {
+            Some((_, n)) => {
+                *n -= 1;
+                true
+            }
+            None => false,
+        }
+    };
+    if fails {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    next.run(req).await
+}
+
+async fn serve_spy() -> (String, Arc<Spy>) {
+    let spy = Arc::new(Spy::default());
+    let store: Arc<dyn Store> = Arc::new(Mem::new());
+    let app = l15_api::app(store)
+        .await
+        .layer(middleware::from_fn_with_state(spy.clone(), spy_mw));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, spy)
+}
+
+fn body_msg(s: &Session, seq: u64, value: &str) -> Msg {
+    Msg::Body {
+        epoch: s.app.epoch,
+        seq,
+        value: value.into(),
+        composing: false,
+        sel: None,
+    }
+}
+
+#[tokio::test]
+async fn queued_input_events_older_than_an_absorbed_read_do_not_undo_a_merge() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "x").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    // A peer inserts "R" at 0; the merge is pending in the editor.
+    remote_edit(&api, &a, |c| c.insert(0, "R").unwrap()).await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    // The user typed "ab" meanwhile; settle read the textarea (event 2): "Rxab".
+    s.absorb(2, "Rxab".into(), (4, 4), false).await;
+    assert_eq!(body(&s), "Rxab");
+    // The oninput events for those same keystrokes are still queued, with older values.
+    for (seq, value) in [(1, "xa"), (2, "xab")] {
+        let msg = body_msg(&s, seq, value);
+        for cmd in s.app.update(msg) {
+            s.run(cmd).await;
+        }
+    }
+    assert_eq!(
+        body(&s),
+        "Rxab",
+        "the editor still shows the textarea's text"
+    );
+    s.flush().await;
+    assert_eq!(
+        api.get(&a).await.unwrap().body,
+        "Rxab",
+        "the peer's R survived"
+    );
+    // A newer event is taken in as before.
+    let msg = body_msg(&s, 3, "Rxabc");
+    for cmd in s.app.update(msg) {
+        s.run(cmd).await;
+    }
+    s.flush().await;
+    assert_eq!(api.get(&a).await.unwrap().body, "Rxabc");
+}
+
+#[tokio::test]
+async fn text_composed_with_an_ime_is_not_pushed_until_the_composition_ends() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "x").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.absorb(1, "xに".into(), (2, 2), true).await;
+    assert_eq!(body(&s), "x");
+    assert!(s.push_deadline().is_none());
+    s.absorb(2, "x日本".into(), (3, 3), false).await;
+    assert_eq!(body(&s), "x日本");
+    s.flush().await;
+    assert_eq!(api.get(&a).await.unwrap().body, "x日本");
+}
+
+#[tokio::test]
+async fn the_overwrite_caret_comes_from_the_recorded_caret_not_the_end_of_the_edit() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "abcdef").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    // A peer appends "Z"; it is merged into the replica but the textarea does not show it.
+    remote_edit(&api, &a, |c| c.insert(6, "Z").unwrap()).await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    assert_eq!(body(&s), "abcdef");
+    // The user types "X" at 2 and has moved the caret to 1 by the time the event is handled:
+    // the overwrite that shows the merge keeps that caret, not the end of the edit (3).
+    s.run(Cmd::BodyAt {
+        value: "abXcdef".into(),
+        caret: 1,
+        caret_end: 1,
+    })
+    .await;
+    let ow = s.app.editor.as_ref().unwrap().pending.clone().unwrap();
+    assert_eq!(ow.text, "abXcdefZ");
+    assert_eq!(ow.caret, 1);
+}
+
+#[tokio::test]
+async fn a_local_edit_between_two_remote_edits_keeps_its_place() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let shown = format!("a{}b", "x".repeat(98));
+    let a = api.create("A", &shown).await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    // Two peers' edits, at the start and at the end, are in the replica but not yet shown ...
+    remote_edit(&api, &a, |c| c.insert(0, "X").unwrap()).await;
+    remote_edit(&api, &a, |c| {
+        let end = c.body().chars().count();
+        c.insert(end, "Y").unwrap()
+    })
+    .await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    // ... and the user types Q at 50 in the textarea that still shows `shown`.
+    let mut typed = shown.chars().collect::<Vec<_>>();
+    typed.insert(50, 'Q');
+    s.run(Cmd::Body(typed.into_iter().collect())).await;
+    s.flush().await;
+    let want = format!("Xa{}Q{}bY", "x".repeat(49), "x".repeat(49));
+    assert_eq!(api.get(&a).await.unwrap().body, want);
+}
+
+#[tokio::test]
+async fn a_selection_is_kept_through_a_merge() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "hello world").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.app.editor.as_mut().unwrap().set_selection_utf16(6, 11);
+    remote_edit(&api, &a, |c| c.insert(0, ">>> ").unwrap()).await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    let o = s.app.editor.as_ref().unwrap().pending.clone().unwrap();
+    assert_eq!((o.caret, o.sel_end), (10, 15));
+    assert_eq!(o.range_utf16(), (0, 0, ">>> "));
+}
+
+#[tokio::test]
+async fn an_emptied_title_shows_untitled_after_the_field_loses_focus() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.app.update(Msg::Titling(true));
+    let cmd = s.app.set_title("").unwrap();
+    s.run(cmd).await;
+    s.flush().await;
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "", "kept as typed");
+    for cmd in s.app.update(Msg::Titling(false)) {
+        s.run(cmd).await;
+    }
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Untitled");
+    assert_eq!(s.app.title_seed, "Untitled");
+}
+
+#[tokio::test]
+async fn a_remote_rename_that_came_in_while_the_title_had_focus_shows_on_blur() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.app.update(Msg::Titling(true));
+    remote_edit(&api, &a, |c| c.set_title("Renamed").unwrap()).await;
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Alpha");
+    for cmd in s.app.update(Msg::Titling(false)) {
+        s.run(cmd).await;
+    }
+    assert_eq!(s.app.editor.as_ref().unwrap().title, "Renamed");
+}
+
+#[tokio::test]
+async fn a_push_error_is_cleared_once_a_push_works() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(Cmd::Body("hello!".into())).await;
+    *fail.lock().unwrap() = Some(a.clone());
+    s.run(Cmd::Flush).await;
+    assert!(s.app.status.starts_with("push failed"), "{}", s.app.status);
+    *fail.lock().unwrap() = None;
+    s.run(Cmd::Flush).await;
+    assert_eq!(s.app.status, "");
+}
+
+#[tokio::test]
+async fn the_quit_refusal_is_not_appended_to_again_and_goes_when_the_push_works() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.quit_confirm = Duration::from_millis(20);
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(Cmd::Body("hello!".into())).await;
+    *fail.lock().unwrap() = Some(a.clone());
+    assert!(s.run(Cmd::Quit).await);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(s.run(Cmd::Quit).await);
+    assert_eq!(
+        s.app.status.matches("close again").count(),
+        1,
+        "{}",
+        s.app.status
+    );
+    assert_eq!(
+        s.app.status.matches("push failed").count(),
+        1,
+        "{}",
+        s.app.status
+    );
+    *fail.lock().unwrap() = None;
+    s.run(Cmd::Flush).await;
+    assert_eq!(s.app.status, "");
+}
+
+#[tokio::test]
+async fn other_errors_are_cleared_by_their_own_recovery_only() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    spy.fail("GET /search".into(), 1);
+    s.refresh_list().await;
+    assert!(
+        s.app.status.starts_with("search failed"),
+        "{}",
+        s.app.status
+    );
+    // Something else working does not hide it ...
+    s.run(Cmd::Open(a.clone())).await;
+    assert!(
+        s.app.status.starts_with("search failed"),
+        "{}",
+        s.app.status
+    );
+    // ... the search working does.
+    s.refresh_list().await;
+    assert_eq!(s.app.status, "");
+    spy.fail(format!("GET /cards/{a}/backlinks"), 1);
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    assert!(
+        s.app.status.starts_with("backlinks failed"),
+        "{}",
+        s.app.status
+    );
+    s.on_change(&Change::CardChanged(a.clone())).await;
+    assert_eq!(s.app.status, "");
+    s.run(Cmd::Open("zzz".into())).await;
+    assert!(s.app.status.starts_with("open failed"), "{}", s.app.status);
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(s.app.status, "");
+}
+
+#[tokio::test]
+async fn new_card_pushes_the_old_one_first_and_creates_nothing_if_that_fails() {
+    let (url, fail) = serve_flaky().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    s.run(Cmd::Body("hello!".into())).await;
+    *fail.lock().unwrap() = Some(a.clone());
+    let before = api.search("", 50).await.unwrap().len();
+    s.run(Cmd::New).await;
+    assert_eq!(
+        api.search("", 50).await.unwrap().len(),
+        before,
+        "no orphan card"
+    );
+    assert!(s.app.status.starts_with("push failed"), "{}", s.app.status);
+    assert_eq!(s.app.editor.as_ref().unwrap().id, a);
+    *fail.lock().unwrap() = None;
+    s.run(Cmd::New).await;
+    assert_eq!(api.search("", 50).await.unwrap().len(), before + 1);
+    assert_eq!(api.get(&a).await.unwrap().body, "hello!");
+}
+
+#[tokio::test]
+async fn a_body_with_carriage_returns_is_normalised_once_when_opened() {
+    use l15_desktop::edit::{Edit, diff};
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "a\r\nb\r\nc").await.unwrap();
+    assert_eq!(api.get(&a).await.unwrap().body, "a\r\nb\r\nc");
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(body(&s), "a\nb\nc");
+    // The textarea's text now differs from the editor's only by what was typed.
+    assert_eq!(
+        diff(&body(&s), "a\nb\nc!"),
+        Some(Edit {
+            pos: 5,
+            del: 0,
+            ins: "!".into()
+        })
+    );
+    s.run(Cmd::Body("a\nb\nc!".into())).await;
+    assert!(s.app.editor.as_ref().unwrap().pending.is_none());
+    s.flush().await;
+    assert_eq!(api.get(&a).await.unwrap().body, "a\nb\nc!");
+}
+
+#[tokio::test]
+async fn steady_typing_is_pushed_within_the_maximum_wait() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    let mut text = String::from("k");
+    s.run(Cmd::Body(text.clone())).await;
+    // The first unpushed edit was made just before `t0`.
+    let t0 = Instant::now();
+    for _ in 0..30 {
+        text.push('k');
+        s.run(Cmd::Body(text.clone())).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Not a single keystroke gap reached the debounce, yet the deadline is capped.
+    let due = s.push_deadline().unwrap();
+    assert!(
+        due <= t0 + MAX_WAIT,
+        "{:?}",
+        due.saturating_duration_since(t0)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_resync_pull_is_retried_with_backoff_until_it_works() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    remote_edit(&api, &a, |c| c.insert(5, "!").unwrap()).await;
+
+    spy.fail(format!("GET /cards/{a}/snapshot"), 2);
+    let t0 = Instant::now();
+    s.on_change(&Change::Reconnected).await;
+    assert!(s.app.status.starts_with("sync failed"), "{}", s.app.status);
+    assert!(s.app.editor.as_ref().unwrap().pending.is_none());
+    let due = s.resync_deadline().expect("a retry is scheduled");
+    assert!(
+        due >= t0 + RESYNC_MIN && due < t0 + RESYNC_MIN * 2,
+        "{:?}",
+        due - t0
+    );
+
+    // The retry fails too: the next one waits twice as long.
+    let t1 = Instant::now();
+    s.retry_resync().await;
+    let due2 = s.resync_deadline().expect("still scheduled");
+    assert!(
+        due2 >= t1 + RESYNC_MIN * 2 && due2 < t1 + RESYNC_MIN * 3,
+        "{:?}",
+        due2 - t1
+    );
+
+    // The third try works: the card is current, and nothing is scheduled.
+    s.retry_resync().await;
+    assert_eq!(s.resync_deadline(), None);
+    let ow = s.app.editor.as_ref().unwrap().pending.clone().unwrap();
+    assert_eq!(ow.text, "hello!");
+    assert_eq!(s.app.status, "");
+    // With nothing scheduled a retry does nothing.
+    spy.clear();
+    s.retry_resync().await;
+    assert_eq!(spy.count_prefix("GET"), 0);
+    assert!(RESYNC_MAX > RESYNC_MIN);
+}
+
+#[tokio::test]
+async fn the_resync_backoff_is_capped() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    spy.fail(format!("GET /cards/{a}/snapshot"), 100);
+    s.on_change(&Change::Resync).await;
+    let mut last = Duration::ZERO;
+    for _ in 0..8 {
+        let t = Instant::now();
+        s.retry_resync().await;
+        last = s.resync_deadline().unwrap() - t;
+    }
+    assert!(
+        last >= RESYNC_MAX && last < RESYNC_MAX + Duration::from_secs(1),
+        "{last:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_touch_the_backlinks_does_not_refetch_them() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let b = api.create("Beta", &format!("see [[{a}]]")).await.unwrap();
+    let z = api.create("Zed", "unrelated").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+
+    spy.clear();
+    s.on_change(&Change::CardChanged(z.clone())).await;
+    assert_eq!(spy.count(&format!("GET /cards/{a}/backlinks")), 0);
+    assert_eq!(spy.count(&format!("GET /cards/{b}")), 0);
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+
+    // A card that now links to the open one refreshes them; known titles are not refetched.
+    let c = api.create("Gamma", &format!("also [[{a}]]")).await.unwrap();
+    spy.clear();
+    s.on_change(&Change::CardChanged(c.clone())).await;
+    assert_eq!(spy.count(&format!("GET /cards/{a}/backlinks")), 1);
+    assert_eq!(spy.count(&format!("GET /cards/{b}")), 0);
+    assert_eq!(s.app.backlinks.len(), 2);
+    assert!(s.app.backlinks.contains(&(c.clone(), "Gamma".to_string())));
+
+    // A listed backlink changing (it may have been renamed or unlinked) is refetched.
+    remote_edit(&api, &b, |c| c.set_title("Beta 2").unwrap()).await;
+    spy.clear();
+    s.on_change(&Change::CardChanged(b.clone())).await;
+    assert!(s.app.backlinks.contains(&(b.clone(), "Beta 2".to_string())));
+
+    // A gap refreshes them whatever changed.
+    spy.clear();
+    s.on_change(&Change::Resync).await;
+    assert_eq!(spy.count(&format!("GET /cards/{a}/backlinks")), 1);
+}
+
+#[tokio::test]
+async fn a_backlink_whose_title_cannot_be_fetched_is_not_shown_blank() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let b = api.create("Beta", &format!("see [[{a}]]")).await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    spy.fail(format!("GET /cards/{b}"), 1);
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), b.clone())]);
+    // Next time the title is fetched (the id is a placeholder, not a cached title).
+    s.on_change(&Change::Resync).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+    // And a failure after a good fetch keeps the good title.
+    spy.fail(format!("GET /cards/{b}"), 1);
+    remote_edit(&api, &b, |c| c.set_title("Beta 2").unwrap()).await;
+    s.on_change(&Change::CardChanged(b.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+}

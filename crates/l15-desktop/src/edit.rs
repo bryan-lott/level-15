@@ -178,21 +178,29 @@ fn myers(a: &[char], b: &[char]) -> Option<Vec<Edit>> {
     Some(out)
 }
 
-/// `local` (an edit against `old`) moved over everything that turned `old` into `new`: each
-/// separate remote change is stepped over, so a local edit between two of them keeps its place.
-pub fn rebase_over(local: &Edit, old: &str, new: &str) -> Edit {
-    let (mut pos, mut end) = (local.pos, local.pos + local.del);
+/// Where `cursor` (a char index into the text `hs` was found against) ends up once every hunk
+/// of `hs` is applied.
+pub fn map_cursor(cursor: usize, hs: &[Edit]) -> usize {
+    let mut at = cursor;
     let mut delta: isize = 0;
-    for h in hunks(old, new) {
+    for h in hs {
         // Earlier hunks are already applied: this one sits `delta` chars further on.
         let here = Edit {
             pos: (h.pos as isize + delta) as usize,
-            ..h
+            ..h.clone()
         };
-        pos = shift_cursor(pos, &here);
-        end = shift_cursor(end, &here);
+        at = shift_cursor(at, &here);
         delta += here.ins.chars().count() as isize - here.del as isize;
     }
+    at
+}
+
+/// `local` (an edit against `old`) moved over everything that turned `old` into `new`: each
+/// separate remote change is stepped over, so a local edit between two of them keeps its place.
+pub fn rebase_over(local: &Edit, old: &str, new: &str) -> Edit {
+    let hs = hunks(old, new);
+    let pos = map_cursor(local.pos, &hs);
+    let end = map_cursor(local.pos + local.del, &hs);
     Edit {
         pos,
         del: end - pos,

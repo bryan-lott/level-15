@@ -1,6 +1,7 @@
 //! UI-free state: card list, the open card's editor buffers, shortcuts. The Dioxus components
 //! only show this and forward events; `session.rs` performs the `Cmd`s it asks for.
 use crate::edit::{self, Edit, char_from_utf16, utf16_from_char};
+use crate::md;
 use l15_client::SearchHit;
 
 /// Side effects requested by the state machine.
@@ -11,8 +12,19 @@ pub enum Cmd {
     New,
     /// The textarea now holds this text: turn the difference into edits of the open card.
     Body(String),
+    /// `Body`, with the textarea's selection (UTF-16 start and end) when it was read: the caret
+    /// is recorded before the replica's text is compared with the textarea's.
+    BodyAt {
+        value: String,
+        caret: usize,
+        caret_end: usize,
+    },
     /// The title buffer changed: replace the open card's title (pushed debounced).
     SetTitle(String),
+    /// The title field lost focus: show the replica's title in it.
+    TitleBlur,
+    /// A link in the preview was clicked: open it in the system browser.
+    OpenLink(String),
     /// Push pending edits now.
     Flush,
     /// The window is closing: push, and only quit if that worked.
@@ -37,19 +49,36 @@ pub struct ListState {
 }
 
 /// A merged body the textarea does not show yet. The UI writes `text` into the textarea only if
-/// it still holds `expect` (the user may have typed since), then puts the caret at `caret`.
+/// it still holds `expect` (the user may have typed since), then puts the selection at `caret`
+/// (to `sel_end`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overwrite {
     pub expect: String,
     pub text: String,
-    /// Caret as a char index into `text`.
+    /// Caret (selection start) as a char index into `text`.
     pub caret: usize,
+    /// Selection end, a char index into `text`; equal to `caret` when nothing is selected.
+    pub sel_end: usize,
+    /// What turns `expect` into `text`, as one contiguous replacement.
+    pub change: Edit,
 }
 
 impl Overwrite {
     /// The caret as a UTF-16 index, which is what `setSelectionRange` takes.
     pub fn caret_utf16(&self) -> usize {
         utf16_from_char(&self.text, self.caret)
+    }
+
+    /// The selection end as a UTF-16 index.
+    pub fn sel_end_utf16(&self) -> usize {
+        utf16_from_char(&self.text, self.sel_end)
+    }
+
+    /// `change` as what `setRangeText` takes: UTF-16 start and end in `expect`, and the new text.
+    pub fn range_utf16(&self) -> (usize, usize, &str) {
+        let start = utf16_from_char(&self.expect, self.change.pos);
+        let end = utf16_from_char(&self.expect, self.change.pos + self.change.del);
+        (start, end, &self.change.ins)
     }
 }
 
@@ -59,9 +88,11 @@ pub struct Editor {
     pub title: String,
     /// What the textarea shows (as last reported or written by us).
     body: String,
-    /// Caret in `body`, a char index in `0..=len`. Exact after `set_caret_utf16`, otherwise the
-    /// end of the last edit.
+    /// Caret (selection start) in `body`, a char index in `0..=len`. Exact after
+    /// `set_selection_utf16`, otherwise the end of the last edit.
     pub cursor: usize,
+    /// Selection end in `body`; `cursor` when nothing is selected.
+    pub sel_end: usize,
     /// A merged body waiting to be shown (`None` when the textarea is up to date).
     pub pending: Option<Overwrite>,
 }
@@ -73,6 +104,7 @@ impl Editor {
             title: title.into(),
             body: body.into(),
             cursor: 0,
+            sel_end: 0,
             pending: None,
         }
     }
@@ -91,27 +123,50 @@ impl Editor {
     pub fn input(&mut self, value: &str) -> Option<Edit> {
         let e = edit::diff(&self.body, value)?;
         self.cursor = e.pos + e.ins.chars().count();
+        self.sel_end = self.cursor;
         self.body = value.into();
         Some(e)
     }
 
-    /// The textarea's selection start, in UTF-16 units.
+    /// The textarea's selection, in UTF-16 units.
+    pub fn set_selection_utf16(&mut self, start: usize, end: usize) {
+        self.cursor = char_from_utf16(&self.body, start);
+        self.sel_end = char_from_utf16(&self.body, end).max(self.cursor);
+    }
+
+    /// The textarea's selection start, in UTF-16 units; nothing selected.
     pub fn set_caret_utf16(&mut self, at: usize) {
-        self.cursor = char_from_utf16(&self.body, at);
+        self.set_selection_utf16(at, at);
     }
 
     /// The replica now says the body is `merged`. `caret` is where the replica put the caret
     /// (a stable cursor resolved after the merge); without one it is moved by the text diff.
     pub fn remote(&mut self, merged: &str, caret: Option<usize>) {
-        let Some(e) = edit::diff(&self.body, merged) else {
+        self.remote_range(merged, caret, None);
+    }
+
+    /// `remote`, with `end` the resolved selection end. A selection (`sel_end` past `cursor`)
+    /// keeps its extent: without a resolved end it is moved by the text diff like the caret.
+    pub fn remote_range(&mut self, merged: &str, caret: Option<usize>, end: Option<usize>) {
+        let Some(change) = edit::diff(&self.body, merged) else {
             self.pending = None;
             return;
         };
-        let caret = caret.unwrap_or_else(|| edit::shift_cursor(self.cursor, &e));
+        let hs = edit::hunks(&self.body, merged);
+        let caret = caret.unwrap_or_else(|| edit::map_cursor(self.cursor, &hs));
+        let end = if self.sel_end > self.cursor {
+            end.unwrap_or_else(|| edit::map_cursor(self.sel_end, &hs))
+        } else {
+            caret
+        };
+        let len = merged.chars().count();
+        let caret = caret.min(len);
         self.pending = Some(Overwrite {
             expect: self.body.clone(),
             text: merged.into(),
-            caret: caret.min(merged.chars().count()),
+            caret,
+            sel_end: end.min(len).max(caret),
+            change,
         });
     }
 
@@ -120,6 +175,7 @@ impl Editor {
         if let Some(o) = self.pending.take() {
             self.body = o.text;
             self.cursor = o.caret;
+            self.sel_end = o.sel_end;
         }
     }
 }
@@ -143,6 +199,8 @@ pub struct App {
     pub title_seed: String,
     /// Counts title fields created for the open card (a remote rename re-creates the field).
     pub title_gen: u64,
+    /// The newest textarea input event (by the page's sequence number) already taken in.
+    pub body_seq: u64,
 }
 
 impl App {
@@ -203,21 +261,45 @@ impl App {
 
     /// Handle one UI event. Edits carry the epoch of the field they came from: one typed into
     /// the previous card's field while a switch was in flight must not touch the new card.
+    /// They also carry a sequence number from the page: one the session already took from a
+    /// later read of the textarea is stale and dropped, and one sent mid-composition (IME
+    /// preedit text) is not committed until the composition ends.
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
             Msg::Query(q) => vec![self.set_query(&q)],
             Msg::Title { epoch, value } if epoch == self.epoch => {
                 self.set_title(&value).into_iter().collect()
             }
-            Msg::Body { epoch, value } if epoch == self.epoch => vec![Cmd::Body(value)],
+            Msg::Body {
+                epoch,
+                seq,
+                value,
+                composing,
+                sel,
+            } if epoch == self.epoch => {
+                if seq <= self.body_seq || composing {
+                    return vec![];
+                }
+                self.body_seq = seq;
+                vec![match sel {
+                    Some((caret, caret_end)) => Cmd::BodyAt {
+                        value,
+                        caret,
+                        caret_end,
+                    },
+                    None => Cmd::Body(value),
+                }]
+            }
             Msg::Title { .. } | Msg::Body { .. } => vec![],
             Msg::Titling(on) => {
                 self.titling = on;
-                vec![]
+                if on { vec![] } else { vec![Cmd::TitleBlur] }
             }
             Msg::Open(id) => vec![Cmd::Open(id)],
             Msg::New => vec![Cmd::New],
             Msg::Key(k) => self.key(&k),
+            Msg::Link(url) if md::is_external(&url) => vec![Cmd::OpenLink(url)],
+            Msg::Link(_) => vec![],
             Msg::Close => vec![Cmd::Quit],
         }
     }
@@ -232,14 +314,24 @@ pub enum Msg {
     Title { epoch: u64, value: String },
     /// The title field gained (true) or lost focus.
     Titling(bool),
-    /// The textarea changed.
-    Body { epoch: u64, value: String },
+    /// The textarea changed. `seq` counts the page's input events (and increases with every
+    /// one); `composing` is true while an IME composition is open; `sel` is the selection
+    /// (UTF-16) when the textarea was read for this message.
+    Body {
+        epoch: u64,
+        seq: u64,
+        value: String,
+        composing: bool,
+        sel: Option<(usize, usize)>,
+    },
     /// A card was clicked in the list or in the backlinks.
     Open(String),
     /// The "new card" button.
     New,
     /// A key press that may be one of our shortcuts.
     Key(KeyInput),
+    /// A link in the preview was clicked.
+    Link(String),
     /// The window's close button.
     Close,
 }
@@ -348,7 +440,10 @@ mod tests {
         assert_eq!(app.epoch, 2);
         let body = |epoch| Msg::Body {
             epoch,
+            seq: 1,
             value: "x".into(),
+            composing: false,
+            sel: None,
         };
         let title = |epoch| Msg::Title {
             epoch,
@@ -457,7 +552,13 @@ mod tests {
             Some(Overwrite {
                 expect: "hello".into(),
                 text: ">>> hello".into(),
-                caret: 9
+                caret: 9,
+                sel_end: 9,
+                change: Edit {
+                    pos: 0,
+                    del: 0,
+                    ins: ">>> ".into()
+                },
             })
         );
         // Nothing is shown until the UI confirms.
@@ -512,8 +613,191 @@ mod tests {
             expect: String::new(),
             text: "a😀b".into(),
             caret: 2,
+            sel_end: 3,
+            change: Edit {
+                pos: 0,
+                del: 0,
+                ins: "a😀b".into(),
+            },
         };
         assert_eq!(o.caret_utf16(), 3);
+        assert_eq!(o.sel_end_utf16(), 4);
+    }
+    #[test]
+    fn overwrite_change_is_reported_in_utf16_of_the_old_text() {
+        let mut e = ed("😀a😀b");
+        e.remote("😀aXY😀b", None);
+        let o = e.pending.unwrap();
+        // The change is the insert of "XY" after "😀a" (3 UTF-16 units).
+        assert_eq!(o.range_utf16(), (3, 3, "XY"));
+        let mut e = ed("😀a😀b");
+        e.remote("😀b", None);
+        // "a😀" (3 units) deleted, starting after the first emoji (2 units).
+        assert_eq!(e.pending.unwrap().range_utf16(), (2, 5, ""));
+    }
+
+    fn body_msg(epoch: u64, seq: u64, value: &str, composing: bool) -> Msg {
+        Msg::Body {
+            epoch,
+            seq,
+            value: value.into(),
+            composing,
+            sel: None,
+        }
+    }
+    #[test]
+    fn stale_body_events_are_dropped_once_a_later_read_was_taken() {
+        let mut app = App::default();
+        app.open(ed("x"));
+        // The session read the textarea at event 2 ...
+        assert_eq!(
+            app.update(body_msg(1, 2, "Rxab", false)),
+            vec![Cmd::Body("Rxab".into())]
+        );
+        // ... so the older events still queued behind it are stale.
+        assert!(app.update(body_msg(1, 1, "xa", false)).is_empty());
+        assert!(app.update(body_msg(1, 2, "xab", false)).is_empty());
+        // Newer ones are not.
+        assert_eq!(
+            app.update(body_msg(1, 3, "Rxabc", false)),
+            vec![Cmd::Body("Rxabc".into())]
+        );
+        assert_eq!(app.body_seq, 3);
+    }
+    #[test]
+    fn body_events_carry_the_selection_when_known() {
+        let mut app = App::default();
+        app.open(ed("x"));
+        let m = Msg::Body {
+            epoch: 1,
+            seq: 1,
+            value: "xy".into(),
+            composing: false,
+            sel: Some((1, 2)),
+        };
+        assert_eq!(
+            app.update(m),
+            vec![Cmd::BodyAt {
+                value: "xy".into(),
+                caret: 1,
+                caret_end: 2
+            }]
+        );
+    }
+    #[test]
+    fn nothing_is_committed_while_composing_and_the_end_of_it_commits() {
+        let mut app = App::default();
+        app.open(ed("x"));
+        // Preedit text: not committed, and not counted as taken in.
+        assert!(app.update(body_msg(1, 1, "xに", true)).is_empty());
+        assert!(app.update(body_msg(1, 2, "xにほ", true)).is_empty());
+        assert_eq!(app.body_seq, 0);
+        // compositionend: the final text is.
+        assert_eq!(
+            app.update(body_msg(1, 3, "x日本", false)),
+            vec![Cmd::Body("x日本".into())]
+        );
+    }
+    #[test]
+    fn leaving_the_title_field_asks_for_the_replicas_title() {
+        let mut app = App::default();
+        assert!(app.update(Msg::Titling(true)).is_empty());
+        assert_eq!(app.update(Msg::Titling(false)), vec![Cmd::TitleBlur]);
+        assert!(!app.titling);
+    }
+    #[test]
+    fn only_external_links_are_opened() {
+        let mut app = App::default();
+        assert_eq!(
+            app.update(Msg::Link("https://a.example/x".into())),
+            vec![Cmd::OpenLink("https://a.example/x".into())]
+        );
+        for u in ["#frag", "//a.example", "javascript:alert(1)", "rel.md"] {
+            assert!(app.update(Msg::Link(u.into())).is_empty(), "{u}");
+        }
+    }
+
+    #[test]
+    fn the_caret_recorded_before_a_merge_is_the_one_the_overwrite_keeps() {
+        let mut e = ed("abcdef");
+        e.cursor = 2;
+        e.input("abXcdef");
+        e.set_caret_utf16(1);
+        e.remote("abXcdefZ", None);
+        assert_eq!(e.pending.as_ref().unwrap().caret, 1);
+    }
+    #[test]
+    fn set_selection_records_both_ends_in_chars() {
+        let mut e = ed("a😀bc");
+        e.set_selection_utf16(1, 4);
+        assert_eq!((e.cursor, e.sel_end), (1, 3));
+        // A reversed or past-the-end range is clamped, not wrapped.
+        e.set_selection_utf16(3, 1);
+        assert_eq!((e.cursor, e.sel_end), (2, 2));
+        e.set_selection_utf16(0, 99);
+        assert_eq!((e.cursor, e.sel_end), (0, 4));
+        e.set_caret_utf16(2);
+        assert_eq!((e.cursor, e.sel_end), (1, 1));
+    }
+    #[test]
+    fn input_collapses_the_selection() {
+        let mut e = ed("abcd");
+        e.set_selection_utf16(0, 3);
+        e.input("abcdX");
+        assert_eq!((e.cursor, e.sel_end), (5, 5));
+    }
+    #[test]
+    fn a_selection_survives_a_remote_edit_before_it() {
+        let mut e = ed("hello world");
+        e.set_selection_utf16(6, 11);
+        e.remote(">>> hello world", None);
+        let o = e.pending.clone().unwrap();
+        assert_eq!((o.caret, o.sel_end), (10, 15));
+        e.confirm();
+        assert_eq!((e.cursor, e.sel_end), (10, 15));
+    }
+    #[test]
+    fn a_selection_grows_with_a_remote_insert_inside_it() {
+        let mut e = ed("hello world");
+        e.set_selection_utf16(0, 11);
+        e.remote("hello big world", None);
+        let o = e.pending.unwrap();
+        assert_eq!((o.caret, o.sel_end), (0, 15));
+    }
+    #[test]
+    fn a_selection_stays_put_for_a_remote_edit_after_it() {
+        let mut e = ed("hello world");
+        e.set_selection_utf16(0, 5);
+        e.remote("hello world!!", None);
+        let o = e.pending.unwrap();
+        assert_eq!((o.caret, o.sel_end), (0, 5));
+    }
+    #[test]
+    fn a_selection_follows_two_separate_remote_edits() {
+        let mut e = ed("a1234567b");
+        e.set_selection_utf16(3, 6);
+        e.remote("XXa1234567bY", None);
+        let o = e.pending.unwrap();
+        assert_eq!((o.caret, o.sel_end), (5, 8));
+    }
+    #[test]
+    fn a_resolved_selection_end_wins_over_the_diff() {
+        let mut e = ed("hello world");
+        e.set_selection_utf16(0, 5);
+        e.remote_range("hello world", Some(0), Some(4));
+        assert!(e.pending.is_none());
+        e.remote_range("hello brave world", Some(2), Some(9));
+        let o = e.pending.unwrap();
+        assert_eq!((o.caret, o.sel_end), (2, 9));
+        // A collapsed selection ignores `end`, and the end never precedes the caret.
+        let mut c = ed("hello");
+        c.set_caret_utf16(3);
+        c.remote_range("hello!", Some(3), Some(5));
+        assert_eq!(c.pending.unwrap().sel_end, 3);
+        let mut s = ed("hello");
+        s.set_selection_utf16(1, 3);
+        s.remote_range("hello!", Some(4), Some(2));
+        assert_eq!(s.pending.unwrap().sel_end, 4);
     }
     #[test]
     fn remote_title_recreates_the_field_unless_typing_or_unchanged() {
