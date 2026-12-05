@@ -72,6 +72,139 @@ pub fn rebase(local: &Edit, remote: &Edit) -> Edit {
     }
 }
 
+/// Every contiguous change turning `old` into `new`, in `old` coordinates, ascending.
+/// Found with Myers' O(ND) algorithm on the text between the common prefix and suffix; past
+/// `MAX_HUNK_COST` changed chars it gives up and returns the single span `diff` finds.
+pub fn hunks(old: &str, new: &str) -> Vec<Edit> {
+    let Some(span) = diff(old, new) else {
+        return vec![];
+    };
+    let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let (a, b) = (
+        &o[span.pos..span.pos + span.del],
+        &n[span.pos..][..span.ins.chars().count()],
+    );
+    match myers(a, b) {
+        Some(mut hs) => {
+            for h in &mut hs {
+                h.pos += span.pos;
+            }
+            hs
+        }
+        None => vec![span],
+    }
+}
+
+/// Most inserted plus deleted chars `hunks` will look for.
+const MAX_HUNK_COST: usize = 512;
+
+/// One char of an edit script: delete `a[x]`, or insert `b[y]` at old index `x`.
+enum Step {
+    Del(usize),
+    Ins(usize, usize),
+}
+
+fn myers(a: &[char], b: &[char]) -> Option<Vec<Edit>> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let max = (n + m).min(MAX_HUNK_COST as isize);
+    let off = max + 1;
+    let at = |k: isize| (k + off) as usize;
+    let mut v = vec![0isize; 2 * max as usize + 3];
+    let mut trace: Vec<Vec<isize>> = vec![];
+    let mut found = None;
+    'search: for d in 0..=max {
+        trace.push(v.clone());
+        for k in (-d..=d).step_by(2) {
+            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
+                v[at(k + 1)]
+            } else {
+                v[at(k - 1)] + 1
+            };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[at(k)] = x;
+            if x >= n && y >= m {
+                found = Some(d);
+                break 'search;
+            }
+        }
+    }
+    let d_end = found?;
+    let (mut x, mut y) = (n, m);
+    let mut steps = vec![];
+    for d in (0..=d_end).rev() {
+        let v = &trace[d as usize];
+        let k = x - y;
+        let prev_k = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
+            k + 1
+        } else {
+            k - 1
+        };
+        let (prev_x, prev_y) = (v[at(prev_k)], v[at(prev_k)] - prev_k);
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+        }
+        if d > 0 {
+            steps.push(if x == prev_x {
+                Step::Ins(prev_x as usize, prev_y as usize)
+            } else {
+                Step::Del(prev_x as usize)
+            });
+            (x, y) = (prev_x, prev_y);
+        }
+    }
+    let mut out: Vec<Edit> = vec![];
+    for step in steps.into_iter().rev() {
+        let (p, ins, del) = match step {
+            Step::Del(x) => (x, None, 1),
+            Step::Ins(x, y) => (x, Some(b[y]), 0),
+        };
+        match out.last_mut() {
+            Some(h) if h.pos + h.del == p => {
+                h.del += del;
+                h.ins.extend(ins);
+            }
+            _ => out.push(Edit {
+                pos: p,
+                del,
+                ins: ins.map(String::from).unwrap_or_default(),
+            }),
+        }
+    }
+    Some(out)
+}
+
+/// `local` (an edit against `old`) moved over everything that turned `old` into `new`: each
+/// separate remote change is stepped over, so a local edit between two of them keeps its place.
+pub fn rebase_over(local: &Edit, old: &str, new: &str) -> Edit {
+    let (mut pos, mut end) = (local.pos, local.pos + local.del);
+    let mut delta: isize = 0;
+    for h in hunks(old, new) {
+        // Earlier hunks are already applied: this one sits `delta` chars further on.
+        let here = Edit {
+            pos: (h.pos as isize + delta) as usize,
+            ..h
+        };
+        pos = shift_cursor(pos, &here);
+        end = shift_cursor(end, &here);
+        delta += here.ins.chars().count() as isize - here.del as isize;
+    }
+    Edit {
+        pos,
+        del: end - pos,
+        ins: local.ins.clone(),
+    }
+}
+
+/// `\r\n` and lone `\r` as `\n`, which is what a textarea reports.
+pub fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Char index -> UTF-16 code-unit index (what JS strings and textarea selections use).
 pub fn utf16_from_char(text: &str, char_idx: usize) -> usize {
     text.chars().take(char_idx).map(char::len_utf16).sum()
@@ -225,6 +358,75 @@ mod tests {
     fn rebase_of_a_spanning_range_grows_with_a_remote_insert_inside() {
         // local deletes 2..6; remote inserts "abc" at 4: the range now covers the insert.
         assert_eq!(rebase(&e(2, 4, ""), &e(4, 0, "abc")), e(2, 7, ""));
+    }
+
+    /// Apply hunks (old coordinates) in order.
+    fn run_all(old: &str, hs: &[Edit]) -> String {
+        let mut text = old.to_string();
+        let mut delta: isize = 0;
+        for h in hs {
+            let at = Edit {
+                pos: (h.pos as isize + delta) as usize,
+                ..h.clone()
+            };
+            text = run(&text, &at);
+            delta += h.ins.chars().count() as isize - h.del as isize;
+        }
+        text
+    }
+
+    #[test]
+    fn hunks_split_two_separate_changes() {
+        let old = format!("a{}b", "x".repeat(98));
+        let new = format!("X{old}Y");
+        assert_eq!(hunks(&old, &new), vec![e(0, 0, "X"), e(100, 0, "Y")]);
+    }
+    #[test]
+    fn hunks_of_equal_text_are_none() {
+        assert!(hunks("same", "same").is_empty());
+    }
+    #[test]
+    fn hunks_reproduce_the_new_text() {
+        for (old, new) in [
+            ("", "abc"),
+            ("abc", ""),
+            ("héllo wörld", "héllo big wörld!"),
+            ("abcabcabc", "bcabcab"),
+            ("a😀b😀c", "😀b😀"),
+            ("one\ntwo\nthree", "ONE\ntwo\nthree\nfour"),
+            ("kitten", "sitting"),
+        ] {
+            let hs = hunks(old, new);
+            assert_eq!(run_all(old, &hs), new, "{old:?} -> {new:?}: {hs:?}");
+        }
+    }
+    #[test]
+    fn hunks_fall_back_to_one_span_when_the_texts_are_too_different() {
+        let old = "a".repeat(600);
+        let new = "b".repeat(600);
+        let hs = hunks(&old, &new);
+        assert_eq!(hs, vec![e(0, 600, &new)]);
+        assert_eq!(run_all(&old, &hs), new);
+    }
+    #[test]
+    fn rebase_over_keeps_a_local_edit_between_two_remote_edits() {
+        let shown = format!("a{}b", "x".repeat(98));
+        let merged = format!("X{shown}Y");
+        let local = e(50, 0, "Q");
+        let r = rebase_over(&local, &shown, &merged);
+        assert_eq!(r, e(51, 0, "Q"));
+        let got = run(&merged, &r);
+        let want = format!("Xa{}Q{}bY", "x".repeat(49), "x".repeat(49));
+        assert_eq!(got, want);
+    }
+    #[test]
+    fn rebase_over_equal_texts_is_the_edit() {
+        assert_eq!(rebase_over(&e(3, 1, "z"), "abcdef", "abcdef"), e(3, 1, "z"));
+    }
+    #[test]
+    fn normalize_newlines_turns_cr_and_crlf_into_lf() {
+        assert_eq!(normalize_newlines("a\r\nb\rc\n\r\nd"), "a\nb\nc\n\nd");
+        assert_eq!(normalize_newlines("plain"), "plain");
     }
 
     #[test]
