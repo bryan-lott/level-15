@@ -10,7 +10,10 @@ description = "Dioxus desktop (WebView) client for level-15."
 default = ["gui"]
 # The window itself. Without it only the UI-free library (state, session, edit, md) builds,
 # which needs no system libraries.
-gui = ["dep:dioxus", "dep:serde"]
+gui = ["dep:dioxus", "dep:serde", "dep:webbrowser"]
+# `L15_SELFTEST=1 l15-desktop` drives the real window and creates cards in the store it is
+# pointed at. Off by default: a release build must not carry it.
+selftest = ["gui"]
 
 [dependencies]
 l15-client = { path = "../l15-client" }
@@ -19,6 +22,7 @@ futures.workspace = true
 tokio.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde = { workspace = true, optional = true }
+webbrowser = { version = "1", optional = true }
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "launch", "desktop", "document"], optional = true }
 
 [[bin]]

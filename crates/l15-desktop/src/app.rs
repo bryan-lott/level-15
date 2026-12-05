@@ -16,25 +16,97 @@ use std::sync::OnceLock;
 const CSS: &str = include_str!("../assets/app.css");
 static API: OnceLock<String> = OnceLock::new();
 
-/// Reads the textarea: [epoch, value, selection start (UTF-16)].
-const READ_JS: &str = r#"
-  const t = document.getElementById('ta');
-  dioxus.send(t ? [+t.dataset.epoch, t.value, t.selectionStart] : [-1, '', 0]);
+/// What the page may load. Nothing remote: the preview shows card text, and an image or frame
+/// a card names must never be fetched (that would be a tracking beacon, or a GET to a loopback
+/// service). Dioxus needs its inline interpreter and `eval`; its custom protocol is `dioxus:`.
+const CSP: &str = "default-src 'self' dioxus:; \
+    script-src 'self' dioxus: 'unsafe-inline' 'unsafe-eval'; \
+    style-src 'self' dioxus: 'unsafe-inline'; \
+    img-src 'self' dioxus: data:; \
+    connect-src 'self' dioxus: ws://127.0.0.1:* ws://localhost:*; \
+    object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// Installed once. Reports every textarea input (and the end of an IME composition) to Rust
+/// with a sequence number, so that events still queued when the session reads the textarea
+/// can be told from newer ones, and whether a composition is open. Also turns clicks on
+/// preview links into messages: the WebView itself never navigates.
+const INSTALL_JS: &str = r#"
+  if (!window.__l15) {
+    const st = (window.__l15 = { seq: 0, composing: false });
+    const ta = (e) => (e.target && e.target.id === 'ta' ? e.target : null);
+    const send = (t, composing) =>
+      dioxus.send({ k: 'in', epoch: +t.dataset.epoch, seq: ++st.seq, value: t.value,
+                    composing, s: t.selectionStart, e: t.selectionEnd });
+    document.addEventListener('compositionstart', (e) => { if (ta(e)) st.composing = true; }, true);
+    document.addEventListener('compositionend', (e) => {
+      const t = ta(e);
+      if (t) { st.composing = false; send(t, false); }
+    }, true);
+    document.addEventListener('input', (e) => {
+      const t = ta(e);
+      if (t) send(t, st.composing || !!e.isComposing);
+    }, true);
+    const link = (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('#pv a') : null;
+      if (!a) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dioxus.send({ k: 'link', href: a.getAttribute('href') || '' });
+    };
+    document.addEventListener('click', link, true);
+    document.addEventListener('auxclick', link, true);
+  }
 "#;
 
-/// Writes a merged body into the textarea, but only if the user has not typed since: replies
-/// [true, '', 0] when done (or when the field is gone), else [false, current value, caret].
-const WRITE_JS: &str = r#"
-  const [epoch, expect, text, caret] = await dioxus.recv();
+/// One thing the page reports through `INSTALL_JS`.
+#[derive(serde::Deserialize)]
+#[serde(tag = "k")]
+enum Dom {
+    #[serde(rename = "in")]
+    Input {
+        epoch: u64,
+        seq: u64,
+        value: String,
+        composing: bool,
+        s: usize,
+        e: usize,
+    },
+    #[serde(rename = "link")]
+    Link { href: String },
+}
+
+/// Reads the textarea: [epoch, input events so far, value, selection start and end (UTF-16),
+/// composing].
+const READ_JS: &str = r#"
   const t = document.getElementById('ta');
+  const st = window.__l15 || { seq: 0, composing: false };
+  dioxus.send(t ? [+t.dataset.epoch, st.seq, t.value, t.selectionStart, t.selectionEnd, st.composing]
+                : [-1, st.seq, '', 0, 0, false]);
+"#;
+
+/// Writes a merged body into the textarea, but only if the user has not typed since. Only the
+/// changed span is replaced (`setRangeText`), so the rest of the text keeps its place and
+/// selection and the field's undo history is not thrown away more than it has to be, and the
+/// selection is put back. Replies [status, current value, selection start, selection end,
+/// input events so far]: status 0 done (or the field is gone), 1 the user typed (the reply
+/// holds what the field has now), 2 an IME composition is open (try again after it).
+const WRITE_JS: &str = r#"
+  const [epoch, expect, text, from, to, repl, caret, selEnd] = await dioxus.recv();
+  const t = document.getElementById('ta');
+  const st = window.__l15 || { seq: 0, composing: false };
+  const reply = (status) =>
+    dioxus.send([status, t ? t.value : '', t ? t.selectionStart : 0, t ? t.selectionEnd : 0, st.seq]);
   if (!t || +t.dataset.epoch !== epoch) {
-    dioxus.send([true, '', 0]);
+    reply(0);
+  } else if (st.composing) {
+    reply(2);
   } else if (t.value !== expect) {
-    dioxus.send([false, t.value, t.selectionStart]);
+    reply(1);
   } else {
-    t.value = text;
-    t.setSelectionRange(caret, caret);
-    dioxus.send([true, '', 0]);
+    t.setRangeText(repl, from, to, 'preserve');
+    if (t.value !== text) t.value = text;
+    t.setSelectionRange(caret, selEnd);
+    reply(0);
   }
 "#;
 
@@ -45,13 +117,25 @@ pub fn launch(api: String) {
         .with_menu(None)
         // The close button asks `Session` first; it closes the window itself when that is safe.
         .with_close_behaviour(WindowCloseBehaviour::WindowHides)
-        .with_custom_head(format!("<style>{CSS}</style>"));
+        // Dioxus sends http(s) and mailto links to the system browser and lets the app's own
+        // pages load once; anything else (file:, ftp:, ...) must not navigate the WebView either.
+        .with_navigation_handler(|_| false)
+        .with_custom_head(format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\"><style>{CSS}</style>"
+        ));
     LaunchBuilder::desktop().with_cfg(cfg).launch(Root);
 }
 
 /// Perform one UI event. False when the app is quitting.
 async fn handle(s: &mut Session, msg: Msg) -> bool {
     for cmd in s.app.update(msg) {
+        if let Cmd::OpenLink(url) = &cmd {
+            // Only absolute http(s)/mailto URLs get here (`state::update` checks).
+            if let Err(e) = webbrowser::open(url) {
+                s.app.status = format!("could not open link: {e}");
+            }
+            continue;
+        }
         let closing = cmd == Cmd::Quit;
         if !s.run(cmd).await {
             let w = window();
@@ -99,57 +183,57 @@ async fn call_with<T: serde::de::DeserializeOwned>(
     out
 }
 
-/// Read the textarea.
-async fn read_textarea() -> Option<(i64, String, usize)> {
-    call(READ_JS).await
-}
-
-/// Feed the textarea's current text and caret into the session, so a merge starts from exactly
-/// what the user sees.
+/// Feed the textarea's current text and selection into the session, so a merge starts from
+/// exactly what the user sees. Not during an IME composition: that text is not committed yet.
 async fn sync_textarea(s: &mut Session) {
     if s.app.editor.is_none() {
         return;
     }
-    let Some((epoch, value, caret)) = read_textarea().await else {
+    let Some((epoch, seq, value, start, end, composing)) =
+        call::<(i64, u64, String, usize, usize, bool)>(READ_JS).await
+    else {
         return;
     };
-    if epoch != s.app.epoch as i64 {
+    if epoch != s.app.epoch as i64 || composing {
         return;
     }
-    absorb(s, value, caret).await;
-}
-
-/// The textarea holds `value` with its caret at `caret` (UTF-16).
-async fn absorb(s: &mut Session, value: String, caret: usize) {
-    let epoch = s.app.epoch;
-    for cmd in s.app.update(Msg::Body { epoch, value }) {
-        s.run(cmd).await;
-    }
-    if let Some(ed) = s.app.editor.as_mut() {
-        ed.set_caret_utf16(caret);
-    }
+    s.absorb(seq, value, (start, end), false).await;
 }
 
 /// Show a pending merged body in the textarea. If the user typed in the meantime, take those
-/// keystrokes into the session first (it moves them over the merge) and write again.
+/// keystrokes into the session first (it moves them over the merge) and write again. While an
+/// IME composition is open nothing is written: the merge stays pending until it ends.
 async fn settle(s: &mut Session) {
     for _ in 0..5 {
         let Some(ow) = s.app.editor.as_ref().and_then(|e| e.pending.clone()) else {
             return;
         };
-        let caret = ow.caret_utf16();
-        let args = (s.app.epoch, ow.expect, ow.text, caret);
-        let Some((done, value, caret)) = call_with::<(bool, String, usize)>(WRITE_JS, args).await
+        let (from, to, repl) = ow.range_utf16();
+        let args = (
+            s.app.epoch,
+            &ow.expect,
+            &ow.text,
+            from,
+            to,
+            repl,
+            ow.caret_utf16(),
+            ow.sel_end_utf16(),
+        );
+        let Some((status, value, start, end, seq)) =
+            call_with::<(u8, String, usize, usize, u64)>(WRITE_JS, args).await
         else {
             continue;
         };
-        if done {
-            if let Some(ed) = s.app.editor.as_mut() {
-                ed.confirm();
+        match status {
+            0 => {
+                if let Some(ed) = s.app.editor.as_mut() {
+                    ed.confirm();
+                }
+                return;
             }
-            return;
+            2 => return,
+            _ => s.absorb(seq, value, (start, end), false).await,
         }
-        absorb(s, value, caret).await;
     }
 }
 
@@ -163,6 +247,12 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
     loop {
         let due = async {
             match s.push_deadline() {
+                Some(t) => tokio::time::sleep_until(t.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        let resync_due = async {
+            match s.resync_deadline() {
                 Some(t) => tokio::time::sleep_until(t.into()).await,
                 None => std::future::pending().await,
             }
@@ -184,8 +274,40 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
                 settle(&mut s).await;
             }
             _ = due => { s.flush().await; }
+            _ = resync_due => {
+                if !drain(&mut s, &mut rx).await {
+                    return;
+                }
+                sync_textarea(&mut s).await;
+                s.retry_resync().await;
+                settle(&mut s).await;
+            }
         }
         view.set(s.app.clone());
+    }
+}
+
+/// Install `INSTALL_JS` and pass what it reports on to the actor.
+async fn forward_dom(ui: Coroutine<Msg>) {
+    let mut ev = document::eval(&format!("{INSTALL_JS}\nawait dioxus.recv();"));
+    while let Ok(dom) = ev.recv::<Dom>().await {
+        ui.send(match dom {
+            Dom::Input {
+                epoch,
+                seq,
+                value,
+                composing,
+                s,
+                e,
+            } => Msg::Body {
+                epoch,
+                seq,
+                value,
+                composing,
+                sel: Some((s, e)),
+            },
+            Dom::Link { href } => Msg::Link(href),
+        });
     }
 }
 
@@ -210,11 +332,13 @@ fn Root() -> Element {
         let api = API.get().cloned().unwrap_or_default();
         actor(rx, view, api)
     });
+    #[cfg(feature = "selftest")]
     use_future(|| async {
         if std::env::var_os("L15_SELFTEST").is_some() {
             crate::selftest::run(API.get().cloned().unwrap_or_default()).await;
         }
     });
+    use_future(move || forward_dom(ui));
     use_wry_event_handler(move |event, _| {
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
@@ -296,7 +420,6 @@ fn Root() -> Element {
                             "data-epoch": "{epoch}",
                             spellcheck: false,
                             initial_value: "{st.body_seed}",
-                            oninput: move |e| ui.send(Msg::Body { epoch, value: e.value() }),
                         }
                     }
                 }

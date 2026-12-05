@@ -1065,3 +1065,34 @@ async fn a_backlink_whose_title_cannot_be_fetched_is_not_shown_blank() {
     s.on_change(&Change::CardChanged(b.clone())).await;
     assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
 }
+
+#[tokio::test]
+async fn a_read_with_no_new_input_still_records_where_the_selection_is() {
+    let url = serve().await;
+    let api = Client::new(&url);
+    let a = api.create("A", "hello world").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    // The user clicked and selected "world": no input event, so the read has seq 0.
+    s.absorb(0, "hello world".into(), (6, 11), false).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!((ed.cursor, ed.sel_end), (6, 11));
+    // A later read of the same text moves it again.
+    s.absorb(0, "hello world".into(), (2, 2), false).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!((ed.cursor, ed.sel_end), (2, 2));
+    // A stale read (older than what was taken in) does not.
+    s.absorb(4, "hello world!".into(), (12, 12), false).await;
+    s.absorb(3, "hello world".into(), (0, 0), false).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!(ed.body(), "hello world!");
+    assert_eq!((ed.cursor, ed.sel_end), (12, 12));
+    // Nor does a read whose text is not the editor's (it is not the same state).
+    s.absorb(4, "other".into(), (1, 1), false).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!((ed.cursor, ed.sel_end), (12, 12));
+    // Nor one taken mid-composition.
+    s.absorb(4, "hello world!".into(), (0, 0), true).await;
+    let ed = s.app.editor.as_ref().unwrap();
+    assert_eq!((ed.cursor, ed.sel_end), (12, 12));
+}

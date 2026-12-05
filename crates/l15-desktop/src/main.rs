@@ -1,5 +1,6 @@
 //! `l15-desktop [--api URL]`: Dioxus desktop client for a running level-15 API.
 mod app;
+#[cfg(feature = "selftest")]
 mod selftest;
 
 use l15_desktop::config::{Args, USAGE, parse_args};

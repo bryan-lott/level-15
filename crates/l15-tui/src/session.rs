@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 pub const QUIT_CONFIRM: Duration = Duration::from_secs(3);
+/// First delay before a failed resync pull is retried; doubles per failure up to the maximum.
+pub const RESYNC_MIN: Duration = Duration::from_secs(1);
+pub const RESYNC_MAX: Duration = Duration::from_secs(30);
 const LIST_LIMIT: usize = 50;
 
 pub struct Session {
@@ -17,6 +20,10 @@ pub struct Session {
     pub quit_confirm: Duration,
     /// When the last `Cmd::Quit` was refused because its flush failed.
     quit_refused_at: Option<Instant>,
+    /// When a failed pull of the open card is retried.
+    resync_at: Option<Instant>,
+    /// The delay after the next failed retry.
+    resync_backoff: Duration,
 }
 
 impl Session {
@@ -28,12 +35,19 @@ impl Session {
             push_at: None,
             quit_confirm: QUIT_CONFIRM,
             quit_refused_at: None,
+            resync_at: None,
+            resync_backoff: RESYNC_MIN,
         }
     }
 
     /// When `flush` is next due, if there are unpushed edits.
     pub fn push_deadline(&self) -> Option<Instant> {
         self.push_at
+    }
+
+    /// When `retry_resync` is next due, if the open card missed a pull.
+    pub fn resync_deadline(&self) -> Option<Instant> {
+        self.resync_at
     }
 
     /// Re-run the current search and refresh the list.
@@ -181,33 +195,57 @@ impl Session {
         }
     }
 
+    /// Merge `change` into the open card and show the result. A failed pull is remembered
+    /// (`resync_deadline`) and retried with backoff; one that worked forgets it.
+    async fn merge(&mut self, change: &Change) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        // Pin the cursor to its logical spot before merging, then resolve it after.
+        let cursor = self
+            .app
+            .editor
+            .as_ref()
+            .and_then(|ed| live.cursor(ed.cursor));
+        match live.apply(change).await {
+            Ok(true) => {
+                let (body, title) = (live.body(), live.title());
+                let pos = cursor.and_then(|c| live.cursor_pos(&c));
+                let titling = self.app.focus == Focus::Title;
+                if let Some(ed) = self.app.editor.as_mut() {
+                    ed.remote_update(&body, pos);
+                    if !titling {
+                        ed.remote_title(&title);
+                    }
+                }
+                self.resync_at = None;
+                self.resync_backoff = RESYNC_MIN;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                self.app.status = format!("sync failed: {e}");
+                self.resync_at = Some(Instant::now() + self.resync_backoff);
+                self.resync_backoff = (self.resync_backoff * 2).min(RESYNC_MAX);
+            }
+        }
+    }
+
     /// Handle an item from the change stream: merge into the open card, refresh views. A gap
     /// or reconnect re-pulls the open card even if no event names it.
     pub async fn on_change(&mut self, change: &Change) {
-        if let Some(live) = self.live.as_mut() {
-            // Pin the cursor to its logical spot before merging, then resolve it after.
-            let cursor = self
-                .app
-                .editor
-                .as_ref()
-                .and_then(|ed| live.cursor(ed.cursor));
-            match live.apply(change).await {
-                Ok(true) => {
-                    let (body, title) = (live.body(), live.title());
-                    let pos = cursor.and_then(|c| live.cursor_pos(&c));
-                    let titling = self.app.focus == Focus::Title;
-                    if let Some(ed) = self.app.editor.as_mut() {
-                        ed.remote_update(&body, pos);
-                        if !titling {
-                            ed.remote_title(&title);
-                        }
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => self.app.status = format!("sync failed: {e}"),
-            }
-        }
+        self.merge(change).await;
         self.refresh_list().await;
         self.refresh_backlinks().await;
+    }
+
+    /// Pull the open card again after a pull failed (`resync_deadline` has passed).
+    pub async fn retry_resync(&mut self) {
+        if self.resync_at.take().is_none() {
+            return;
+        }
+        self.merge(&Change::Resync).await;
+        if self.resync_at.is_none() {
+            self.refresh_backlinks().await;
+        }
     }
 }

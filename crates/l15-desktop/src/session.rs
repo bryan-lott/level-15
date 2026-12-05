@@ -288,11 +288,20 @@ impl Session {
         let msg = Msg::Body {
             epoch: self.app.epoch,
             seq,
-            value,
+            value: value.clone(),
             composing,
             sel: Some(sel),
         };
-        for cmd in self.app.update(msg) {
+        let cmds = self.app.update(msg);
+        if cmds.is_empty() && !composing && seq == self.app.body_seq {
+            // Nothing new was typed, but the selection may have moved (a click, an arrow key).
+            if let Some(ed) = self.app.editor.as_mut()
+                && ed.body() == value
+            {
+                ed.set_selection_utf16(sel.0, sel.1);
+            }
+        }
+        for cmd in cmds {
             self.run(cmd).await;
         }
     }

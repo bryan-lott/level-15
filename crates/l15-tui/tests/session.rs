@@ -480,3 +480,93 @@ async fn empty_title_shows_untitled_unless_being_typed() {
     assert_eq!(s.app.editor.as_ref().unwrap().title, "");
     assert_eq!(api.get(&a).await.unwrap().title, "Untitled");
 }
+
+// ---- Review 2: a failed resync pull is retried ---------------------------------------------
+
+/// An API whose next `n` snapshot GETs (any card) answer 500; `n` is the returned counter.
+async fn serve_failing_snapshots() -> (String, Arc<Mutex<usize>>) {
+    use axum::extract::{Request, State};
+    use axum::middleware::{self, Next};
+    use axum::response::IntoResponse;
+    let left = Arc::new(Mutex::new(0usize));
+    let store: Arc<dyn Store> = Arc::new(Mem::new());
+    let app = l15_api::app(store)
+        .await
+        .layer(middleware::from_fn_with_state(
+            left.clone(),
+            |State(left): State<Arc<Mutex<usize>>>, req: Request, next: Next| async move {
+                let fail = req.uri().path().ends_with("/snapshot") && {
+                    let mut n = left.lock().unwrap();
+                    let hit = *n > 0;
+                    if hit {
+                        *n -= 1;
+                    }
+                    hit
+                };
+                if fail {
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                } else {
+                    next.run(req).await
+                }
+            },
+        ));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, left)
+}
+
+#[tokio::test]
+async fn a_failed_resync_pull_is_retried_with_backoff_until_it_works() {
+    use l15_tui::session::RESYNC_MIN;
+    use std::time::Instant;
+    let (url, left) = serve_failing_snapshots().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    remote_edit(&api, &a, |c| c.insert(5, "!").unwrap()).await;
+
+    // The first two snapshots after the reconnect fail.
+    *left.lock().unwrap() = 2;
+    let t0 = Instant::now();
+    s.on_change(&Change::Reconnected).await;
+    assert!(s.app.status.starts_with("sync failed"), "{}", s.app.status);
+    assert_eq!(s.app.editor.as_ref().unwrap().body(), "hello");
+    let due = s.resync_deadline().expect("a retry is scheduled");
+    assert!(due >= t0 + RESYNC_MIN && due < t0 + RESYNC_MIN * 2);
+
+    // The retry fails too: the next one waits twice as long.
+    let t1 = Instant::now();
+    s.retry_resync().await;
+    let due2 = s.resync_deadline().expect("still scheduled");
+    assert!(due2 >= t1 + RESYNC_MIN * 2 && due2 < t1 + RESYNC_MIN * 3);
+
+    // The third try works.
+    s.retry_resync().await;
+    assert_eq!(s.resync_deadline(), None);
+    assert_eq!(s.app.editor.as_ref().unwrap().body(), "hello!");
+}
+
+#[tokio::test]
+async fn the_resync_backoff_is_capped() {
+    use l15_tui::session::RESYNC_MAX;
+    use std::time::Instant;
+    let (url, left) = serve_failing_snapshots().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "hello").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    *left.lock().unwrap() = 100;
+    s.on_change(&Change::Resync).await;
+    let mut last = Duration::ZERO;
+    for _ in 0..8 {
+        let t = Instant::now();
+        s.retry_resync().await;
+        last = s.resync_deadline().unwrap() - t;
+    }
+    assert!(
+        last >= RESYNC_MAX && last < RESYNC_MAX + Duration::from_secs(1),
+        "{last:?}"
+    );
+}
