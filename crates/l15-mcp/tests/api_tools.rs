@@ -72,7 +72,8 @@ async fn tools_create_read_search_and_find_backlinks_without_raw_crdt() {
         .iter()
         .map(|tool| tool.name.to_string())
         .collect::<Vec<_>>();
-    assert_eq!(names.len(), 4);
+    assert_eq!(names.len(), 5);
+    assert!(names.iter().any(|name| name == "related_cards"));
     assert!(
         !names
             .iter()
@@ -109,6 +110,40 @@ async fn unreachable_api_is_reported_to_the_mcp_caller() {
         .err()
         .expect("unreachable API should be reported");
     assert!(error.message.contains("level-15 API request failed"));
+}
+
+#[tokio::test]
+async fn related_cards_finds_cards_sharing_words_through_the_real_api() {
+    let (base_url, stop, _) = api_server().await;
+    let server = Level15Mcp::new(base_url);
+    let create = |title: &str, body: &str| {
+        server.create_card(Parameters(l15_mcp::CreateCardInput {
+            title: title.into(),
+            body: body.into(),
+        }))
+    };
+    let me = create("Draft", "quasar nebula").await.unwrap().0.id;
+    let near = create("Stars", "a bright quasar and a nebula")
+        .await
+        .unwrap()
+        .0
+        .id;
+    create("Cooking", "bread and butter").await.unwrap();
+    let got = server
+        .related_cards(Parameters(l15_mcp::RelatedInput {
+            text: "a long passage about a quasar and a nebula".into(),
+            exclude: Some(me.clone()),
+            limit: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(got.0.cards.len(), 1);
+    let hit = &got.0.cards[0];
+    assert_eq!(
+        (hit.id.as_str(), hit.title.as_str(), hit.snippet.as_str()),
+        (near.as_str(), "Stars", "a bright quasar and a nebula")
+    );
+    let _ = stop.send(());
 }
 
 #[tokio::test]

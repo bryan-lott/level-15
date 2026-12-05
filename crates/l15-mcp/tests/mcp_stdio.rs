@@ -37,6 +37,7 @@ async fn executable_serves_mcp_initialize_and_tool_list_over_stdio() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("\"name\":\"create_card\""), "{stdout}");
     assert!(stdout.contains("\"name\":\"search_cards\""), "{stdout}");
+    assert!(stdout.contains("\"name\":\"related_cards\""), "{stdout}");
 }
 
 #[tokio::test]

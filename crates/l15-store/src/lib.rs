@@ -5,4 +5,4 @@ pub mod store;
 pub mod surreal;
 pub mod work;
 
-pub use store::{Blob, Store};
+pub use store::{Blob, Related, Store, related_words};

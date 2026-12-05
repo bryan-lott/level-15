@@ -1,6 +1,6 @@
 //! Hardening tests: request paths, size caps, limits and error mapping against recording mocks.
 use axum::{Router, http::Uri, routing::any};
-use l15_mcp::{CardIdInput, Level15Mcp, SearchInput};
+use l15_mcp::{CardIdInput, Level15Mcp, RelatedInput, SearchInput};
 use rmcp::handler::server::wrapper::Parameters;
 use std::sync::{Arc, Mutex};
 
@@ -116,6 +116,63 @@ async fn response_bodies_over_one_mebibyte_are_refused() {
         .await
         .err()
         .expect("a body one byte over the cap must be refused");
+    assert!(error.message.contains("too large"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn related_request_is_clamped_cut_and_checked_before_it_is_sent() {
+    let (url, seen) = recording_mock(|| json_response("[]".into())).await;
+    let server = Level15Mcp::new(url);
+    let call = |text: &str, exclude: Option<&str>, limit: Option<usize>| {
+        server.related_cards(Parameters(RelatedInput {
+            text: text.into(),
+            exclude: exclude.map(Into::into),
+            limit,
+        }))
+    };
+    let last = || seen.lock().unwrap().last().cloned().unwrap();
+    for (given, sent) in [(None, 10), (Some(0), 1), (Some(50), 50), (Some(5000), 50)] {
+        call("quasar", None, given).await.unwrap();
+        assert_eq!(
+            last(),
+            format!("/related?text=quasar&exclude=&limit={sent}"),
+            "limit {given:?}"
+        );
+    }
+    call("quasar", Some("card-1"), None).await.unwrap();
+    assert!(last().contains("exclude=card-1"), "{}", last());
+    // Text over 4096 bytes is cut on a character boundary, never rejected by the API.
+    call(&"é".repeat(3000), None, None).await.unwrap();
+    let sent = last()
+        .split('&')
+        .next()
+        .unwrap()
+        .replace("/related?text=", "");
+    assert_eq!(sent.matches("%C3%A9").count(), 2048);
+    // Bad ids never reach the API.
+    let before = seen.lock().unwrap().len();
+    for bad in ["a/b", "..", "a\nb"] {
+        assert!(call("quasar", Some(bad), None).await.is_err(), "{bad:?}");
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn related_responses_over_one_mebibyte_are_refused() {
+    let big = format!(
+        r#"[{{"id":"a","title":"t","snippet":"{}"}}]"#,
+        "x".repeat(1024 * 1024)
+    );
+    let (url, _) = recording_mock(move || json_response(big.clone())).await;
+    let error = Level15Mcp::new(url)
+        .related_cards(Parameters(RelatedInput {
+            text: "a".into(),
+            exclude: None,
+            limit: None,
+        }))
+        .await
+        .err()
+        .expect("an oversized body must be refused");
     assert!(error.message.contains("too large"), "{}", error.message);
 }
 
@@ -264,7 +321,7 @@ async fn tool_failures_are_tool_level_errors_not_protocol_errors() {
 fn tool_descriptions_and_instructions_label_card_content_untrusted() {
     let server = Level15Mcp::new("http://127.0.0.1:7415");
     let tools = server.tools();
-    for name in ["get_card", "search_cards"] {
+    for name in ["get_card", "search_cards", "related_cards"] {
         let tool = tools.iter().find(|t| t.name == name).unwrap();
         let description = tool.description.as_deref().unwrap().to_lowercase();
         assert!(description.contains("untrusted"), "{name}: {description}");

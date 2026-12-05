@@ -7,6 +7,7 @@
 //! - `POST /cards/{id}/updates`    append a raw Loro update (octet-stream body) -> 204
 //! - `GET  /cards/{id}/backlinks`  ids of cards linking here -> `["id", ...]`
 //! - `GET  /search?q=..&limit=..`  -> `[{id, title}, ...]`
+//! - `GET  /related?text=..&exclude=<id>&limit=..`  -> `[{id, title, snippet}, ...]` (ranked OR search)
 //! - `GET  /changes`               Server-Sent Events: one `data: <card id>` per change
 //!
 //! Write attribution is server-controlled: every blob is stored with the server's single-operator
@@ -166,6 +167,7 @@ pub async fn app_with(store: Arc<dyn Store>, author: &str, recovery: Recovery) -
         .route("/cards/{id}/updates", post(routes::post_update::handler))
         .route("/cards/{id}/backlinks", get(routes::backlinks::handler))
         .route("/search", get(routes::search::handler))
+        .route("/related", get(routes::related::handler))
         .route("/changes", get(routes::changes::handler))
         .with_state(AppState {
             store,
