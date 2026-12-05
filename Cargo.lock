@@ -3192,6 +3192,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -3219,7 +3220,6 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "tokio",
- "url",
 ]
 
 [[package]]

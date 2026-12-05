@@ -18,7 +18,6 @@ anyhow.workspace = true
 futures.workspace = true
 tokio.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-url = "2"
 serde = { workspace = true, optional = true }
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "launch", "desktop", "document"], optional = true }
 

@@ -64,6 +64,11 @@ async fn oversized_event_forces_reconnect() {
         .with_state(hits.clone());
     let url = stub(app).await;
     let mut ch = Box::pin(Client::new(&url).changes());
+    // The first connection announces itself; the flood then forces a second one.
+    assert_eq!(
+        timeout(T, ch.next()).await.unwrap(),
+        Some(Change::Reconnected)
+    );
     let got = timeout(T, ch.next())
         .await
         .expect("client never gave up on the flood");
@@ -95,6 +100,10 @@ async fn event_of_exactly_the_limit_is_accepted() {
         .with_state(hits.clone());
     let url = stub(app).await;
     let mut ch = Box::pin(Client::new(&url).changes());
+    assert_eq!(
+        timeout(T, ch.next()).await.unwrap(),
+        Some(Change::Reconnected)
+    );
     let got = timeout(T, ch.next()).await.unwrap();
     assert_eq!(got, Some(Change::CardChanged("a".repeat(64 * 1024 - 6))));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -213,8 +222,8 @@ async fn change_stream_without_headers_reconnects() {
         ..Tuning::default()
     };
     let mut ch = Box::pin(Client::new(&url).with_tuning(tuning).changes());
-    // The first connect hangs before headers and must be abandoned. The retry is the first
-    // successful connection (no Reconnected), so nothing is yielded; just check it happens.
+    // The first connect hangs before headers and must be abandoned. The retry is a
+    // fresh connection (it yields Reconnected); just check it happens.
     let _ = timeout(Duration::from_millis(1500), ch.next()).await;
     assert!(hits.load(Ordering::SeqCst) >= 2);
 }
