@@ -71,6 +71,12 @@ async fn run(session: &mut Session, client: &Client) -> Result<()> {
                 None => std::future::pending().await,
             }
         };
+        let resync_due = async {
+            match session.resync_deadline() {
+                Some(t) => sleep_until(t.into()).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             ev = events.next() => match ev {
                 Some(Ok(Event::Key(k))) if k.kind != KeyEventKind::Release => {
@@ -92,6 +98,7 @@ async fn run(session: &mut Session, client: &Client) -> Result<()> {
             },
             Some(change) = changes.next() => session.on_change(&change).await,
             _ = due => { session.flush().await; }
+            _ = resync_due => session.retry_resync().await,
         }
     }
 }

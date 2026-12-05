@@ -1,7 +1,7 @@
 # l15-desktop
 
 Dioxus 0.7 desktop client for level-15: a WebView window whose UI, state and sync logic are all Rust
-(the only JavaScript is two small snippets in `src/app.rs` that read and set the textarea caret).
+(the only JavaScript is a few small snippets in `src/app.rs`: they report textarea input and link clicks, and read and write the textarea).
 
 ```
 l15-desktop [--api URL]        # or L15_API_URL; default http://127.0.0.1:7415
@@ -17,16 +17,21 @@ credentials or path; anything else is refused at startup, like `l15-mcp`.
 - Title and body editing. Edits go into a local Loro replica (`l15_client::LiveCard`) and are pushed 300 ms
   after the last keystroke. As in the TUI, a failed push never drops an edit: switching cards stays on the
   edited card, and the close button keeps the window open (a second close within 3 s quits and discards).
-- Live Markdown preview (pulldown-cmark; raw HTML is escaped, and link/image targets other than
-  http, https, mailto and relative ones are dropped). Mermaid is not rendered in v1: ` ```mermaid ` blocks
+- Live Markdown preview (pulldown-cmark; raw HTML is escaped, link targets other than
+  http, https, mailto and relative ones (and `//host`) are dropped, and images are never loaded: each shows as a link with its alt text. A Content-Security-Policy keeps the page from fetching anything remote, and a click on a link opens it in the system browser, never in the window). Mermaid is not rendered in v1: ` ```mermaid ` blocks
   show as code (`<code class="language-mermaid">`).
-- Remote edits merge live. The caret follows a Loro stable cursor, so it stays on the same logical
-  character, also among repeated characters.
+- Remote edits merge live. The caret and the selection follow Loro stable cursors, so they stay on the
+  same logical characters, also among repeated characters. The merge is written with `setRangeText` over
+  just the changed span.
 - Backlinks panel; clicking one opens it.
+- IME: text being composed is not committed (nor pushed to peers) until the composition ends.
+- A body with `\r` or `\r\n` is converted to `\n` when the card is opened (one edit, pushed), because a
+  textarea reports every newline as `\n`.
 
-Not in v1: undo across a remote edit (setting the textarea's value resets the browser's undo stack),
-syntax highlighting (the CodeMirror island from spike 002 is the drop-in for that), a selection that
-survives a remote edit (it collapses to the caret).
+Not in v1: undo across a remote edit. Measured in WebKitGTK 2.54 (selftest `undo_after_remote_edit_*`):
+after a peer edit, `execCommand('undo')` does **not** remove text the user typed before it, so treat the
+undo history as lost at a remote merge (even with `setRangeText`). Also not in v1: syntax highlighting
+(the CodeMirror island from spike 002 is the drop-in for that).
 
 ## Layout
 
@@ -34,11 +39,11 @@ survives a remote edit (it collapses to the caret).
 |---|---|
 | `src/state.rs` | UI-free state: list, editor buffers, shortcuts, `Msg` -> `Cmd`. Unit-tested. |
 | `src/session.rs` | Performs `Cmd`s against the API, debounced push, remote merge, edit-loss rules (same as `l15-tui`). Integration-tested in `tests/session.rs` against an in-process API. |
-| `src/edit.rs` | Textarea text -> CRDT edit (`diff`), `rebase`, UTF-16 <-> char conversions (from spike 002). |
+| `src/edit.rs` | Textarea text -> CRDT edit (`diff`), `hunks`, `rebase_over`, UTF-16 <-> char conversions (from spike 002). |
 | `src/md.rs` | Markdown -> HTML. |
 | `src/config.rs` | `--api` / `L15_API_URL`, loopback check. |
 | `src/app.rs` | The Dioxus components and the one task that owns the `Session`. Thin; excluded from mutation testing. |
-| `src/selftest.rs` | `L15_SELFTEST=1`: drives the real window and prints one `SELFTEST {...}` line (see below). |
+| `src/selftest.rs` | Only built with `--features selftest`. `L15_SELFTEST=1`: drives the real window and prints one `SELFTEST {...}` line (see below). It creates cards in the store it is pointed at, so it is not in default or release builds. |
 
 The textarea is uncontrolled, so typing never waits on Rust. When a remote edit arrives the app reads the
 textarea (text and caret), merges, and writes the merged text back **only if the textarea still holds
@@ -68,7 +73,7 @@ Run against a dev API: `L15_STORE=mem cargo run -p l15-api`, then `cargo run --r
 ## Measured
 
 Release build (the workspace's default release profile: `opt-level=3`, no LTO) on CachyOS, KDE Wayland
-(nested KWin), WebKitGTK 2.54.3, Dioxus 0.7.10. `L15_SELFTEST=1 l15-desktop --api ...` drives the real window
+(nested KWin), WebKitGTK 2.54.3, Dioxus 0.7.10. `L15_SELFTEST=1 l15-desktop --api ...` (a binary built with `cargo build --release -p l15-desktop --features selftest`; point it at a throwaway `L15_STORE=mem` API, and set `BROWSER=/bin/true` so the link click does not open a browser) drives the real window
 (DOM events, a second writer through the API) and prints one `SELFTEST {...}` line:
 
 | | |

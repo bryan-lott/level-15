@@ -125,6 +125,89 @@ pub async fn run(api: String) {
         ),
     );
 
+    // A selection survives a remote edit before it.
+    js::<bool>("const t = document.getElementById('ta'); t.focus(); t.setSelectionRange(10, 15); dioxus.send(true)").await;
+    peer.insert(0, "AB").expect("peer insert");
+    peer.push().await.expect("peer push");
+    until("document.getElementById('ta').value.startsWith('AB')", 3000).await;
+    sleep(Duration::from_millis(100)).await;
+    rec("selection_expected", "12,17".into());
+    rec(
+        "selection_after_remote_edit",
+        js::<String>("const t = document.getElementById('ta'); dioxus.send(t.selectionStart + ',' + t.selectionEnd)").await,
+    );
+
+    // Does the field's undo history survive a remote edit? Type with execCommand (which keeps
+    // an undo entry), let a peer edit the start, then undo once.
+    js::<bool>("const t = document.getElementById('ta'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); document.execCommand('insertText', false, 'UNDOME'); await new Promise(r => setTimeout(r, 0)); dioxus.send(true)").await;
+    sleep(Duration::from_millis(100)).await;
+    peer.insert(0, "CD").expect("peer insert");
+    peer.push().await.expect("peer push");
+    until("document.getElementById('ta').value.startsWith('CD')", 3000).await;
+    sleep(Duration::from_millis(100)).await;
+    let undone = js::<String>("const t = document.getElementById('ta'); t.focus(); const ok = document.execCommand('undo'); await new Promise(r => setTimeout(r, 50)); dioxus.send(ok + ':' + t.value.includes('UNDOME') + ':' + t.value.startsWith('CD'))").await;
+    rec("undo_after_remote_edit_ok_stillhas_startswithCD", undone);
+    sleep(Duration::from_millis(600)).await;
+    let local = js::<String>("dioxus.send(document.getElementById('ta').value)").await;
+    let server = client.get(&id).await.expect("get").body;
+    rec("server_matches_after_undo", format!("{}", local == server));
+
+    // Preview: remote images are not loaded (neither from Markdown nor injected by script, which
+    // the CSP stops), and a link click does not navigate the WebView.
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for _ in listener.incoming().flatten() {
+            h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let at = js::<i64>("dioxus.send(document.getElementById('ta').value.length)").await;
+    peer.pull().await.expect("pull");
+    peer.insert(
+        at as usize,
+        &format!(
+            "\n\n![beacon](http://127.0.0.1:{port}/md.png) [lnk](https://example.invalid/x)\n"
+        ),
+    )
+    .expect("peer insert");
+    peer.push().await.expect("peer push");
+    rec(
+        "preview_has_link",
+        format!(
+            "{}",
+            until(
+                "[...document.querySelectorAll('#pv a')].some(a => a.textContent === 'lnk')",
+                3000
+            )
+            .await
+            .is_some()
+        ),
+    );
+    js::<bool>(&format!("new Image().src = 'http://127.0.0.1:{port}/script.png'; await new Promise(r => setTimeout(r, 500)); dioxus.send(true)")).await;
+    rec(
+        "preview_has_img_element",
+        js::<String>("dioxus.send(String(!!document.querySelector('#pv img')))").await,
+    );
+    let href_before = js::<String>("dioxus.send(location.href)").await;
+    js::<bool>("[...document.querySelectorAll('#pv a')].find(a => a.textContent === 'lnk').click(); await new Promise(r => setTimeout(r, 500)); dioxus.send(true)").await;
+    let href_after = js::<String>("dioxus.send(location.href)").await;
+    rec(
+        "link_click_left_webview_alone",
+        format!(
+            "{}",
+            href_before == href_after
+                && until("document.getElementById('ta') !== null", 1000)
+                    .await
+                    .is_some()
+        ),
+    );
+    rec(
+        "loopback_connections_from_preview",
+        hits.load(std::sync::atomic::Ordering::SeqCst).to_string(),
+    );
+
     // Typing 50 characters at the end, as input events; time until the preview shows each.
     js::<bool>("const t = document.getElementById('ta'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); dioxus.send(true)").await;
     let mut lat = vec![];
