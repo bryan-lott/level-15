@@ -570,3 +570,128 @@ async fn the_resync_backoff_is_capped() {
         "{last:?}"
     );
 }
+
+// ---- Backlink refresh (ported from the desktop session tests) ----
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+
+/// An API in front of which every request is logged ("GET /cards/x") and chosen ones fail.
+#[derive(Default)]
+struct Spy {
+    log: Mutex<Vec<String>>,
+    /// (request line, how many more times it fails).
+    fail: Mutex<Vec<(String, usize)>>,
+}
+
+impl Spy {
+    fn count(&self, line: &str) -> usize {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| *l == line)
+            .count()
+    }
+    fn clear(&self) {
+        self.log.lock().unwrap().clear();
+    }
+    fn fail(&self, line: String, times: usize) {
+        self.fail.lock().unwrap().push((line, times));
+    }
+}
+
+async fn spy_mw(State(spy): State<Arc<Spy>>, req: Request, next: Next) -> Response {
+    let line = format!("{} {}", req.method(), req.uri().path());
+    let fails = {
+        spy.log.lock().unwrap().push(line.clone());
+        let mut fail = spy.fail.lock().unwrap();
+        match fail.iter_mut().find(|(l, n)| *l == line && *n > 0) {
+            Some((_, n)) => {
+                *n -= 1;
+                true
+            }
+            None => false,
+        }
+    };
+    if fails {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    next.run(req).await
+}
+
+async fn serve_spy() -> (String, Arc<Spy>) {
+    let spy = Arc::new(Spy::default());
+    let store: Arc<dyn Store> = Arc::new(Mem::new());
+    let app = l15_api::app(store)
+        .await
+        .layer(middleware::from_fn_with_state(spy.clone(), spy_mw));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, spy)
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_touch_the_backlinks_does_not_refetch_them() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let b = api.create("Beta", &format!("see [[{a}]]")).await.unwrap();
+    let z = api.create("Zed", "unrelated").await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+
+    spy.clear();
+    s.on_change(&Change::CardChanged(z.clone())).await;
+    assert_eq!(spy.count(&format!("GET /cards/{a}/backlinks")), 0);
+    assert_eq!(spy.count(&format!("GET /cards/{b}")), 0);
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+
+    // A card that now links to the open one refreshes them; known titles are not refetched.
+    let c = api.create("Gamma", &format!("also [[{a}]]")).await.unwrap();
+    spy.clear();
+    s.on_change(&Change::CardChanged(c.clone())).await;
+    assert_eq!(spy.count(&format!("GET /cards/{a}/backlinks")), 1);
+    assert_eq!(spy.count(&format!("GET /cards/{b}")), 0);
+    assert_eq!(s.app.backlinks.len(), 2);
+    assert!(s.app.backlinks.contains(&(c.clone(), "Gamma".to_string())));
+
+    // A listed backlink changing (it may have been renamed or unlinked) is refetched.
+    remote_edit(&api, &b, |c| c.set_title("Beta 2").unwrap()).await;
+    spy.clear();
+    s.on_change(&Change::CardChanged(b.clone())).await;
+    assert!(s.app.backlinks.contains(&(b.clone(), "Beta 2".to_string())));
+
+    // A gap refreshes them whatever changed.
+    spy.clear();
+    s.on_change(&Change::Resync).await;
+    assert_eq!(spy.count(&format!("GET /cards/{a}/backlinks")), 1);
+}
+
+#[tokio::test]
+async fn a_backlink_whose_title_cannot_be_fetched_is_not_shown_blank() {
+    let (url, spy) = serve_spy().await;
+    let api = Client::new(&url);
+    let a = api.create("Alpha", "x").await.unwrap();
+    let b = api.create("Beta", &format!("see [[{a}]]")).await.unwrap();
+    let mut s = Session::new(Client::new(&url));
+    spy.fail(format!("GET /cards/{b}"), 1);
+    s.run(Cmd::Open(a.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), b.clone())]);
+    // Next time the title is fetched (the id is a placeholder, not a cached title).
+    s.on_change(&Change::Resync).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+    // And a failure after a good fetch keeps the good title.
+    spy.fail(format!("GET /cards/{b}"), 1);
+    remote_edit(&api, &b, |c| c.set_title("Beta 2").unwrap()).await;
+    s.on_change(&Change::CardChanged(b.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+    // A title that comes back blank is no title either.
+    remote_edit(&api, &b, |c| c.set_title("").unwrap()).await;
+    s.on_change(&Change::CardChanged(b.clone())).await;
+    assert_eq!(s.app.backlinks, vec![(b.clone(), "Beta".to_string())]);
+}
