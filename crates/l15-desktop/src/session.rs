@@ -195,7 +195,7 @@ impl Session {
         }
         match res {
             Ok(u) => {
-                if self.field_sched.typing(now) {
+                if field::hold_while_typing() && self.field_sched.typing(now) {
                     self.app.field.apply_while_typing(u, now);
                 } else {
                     self.app.field.apply(u, now);

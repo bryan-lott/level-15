@@ -18,6 +18,13 @@ pub const FRONT: usize = 5;
 pub const QUIET_SLOTS: usize = SLOTS - FRONT;
 /// Ask again this long after typing stops, but at least this often while it goes on.
 pub const DEBOUNCE: Duration = Duration::from_millis(400);
+/// Hold a ranking that keeps the foreground cards while the user types (`apply_while_typing`)
+/// only when `L15_FIELD_HOLD=1`. Off by default: once moving cards are cheap to draw, holding
+/// them made no measurable difference to keystroke latency (README, "Measured").
+pub fn hold_while_typing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("L15_FIELD_HOLD").is_ok_and(|v| v == "1"))
+}
 pub const MAX_INTERVAL: Duration = Duration::from_millis(1500);
 /// How long cards take to slide, rescale and fade (CSS `--move`); a leaving card is kept this long.
 pub const MOVE: Duration = Duration::from_millis(400);
@@ -1225,6 +1232,11 @@ pub(super) mod tests {
     fn nothing_is_due_until_something_changes() {
         let s = Scheduler::default();
         assert_eq!(s.due(), None);
+    }
+    #[test]
+    fn holding_rankings_while_typing_is_off_unless_asked_for() {
+        // L15_FIELD_HOLD is not set in the test environment.
+        assert!(!hold_while_typing());
     }
     #[test]
     fn a_request_is_due_400_ms_after_typing_stops() {
