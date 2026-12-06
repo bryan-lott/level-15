@@ -53,6 +53,10 @@ pub struct RelatedHit {
     pub title: String,
     /// About 160 characters of the card body around the first word shared with the query.
     pub snippet: String,
+    /// The card's visible text, at most 600 characters and then `…`; only when asked for
+    /// ([`Client::related_with_bodies`]), else empty.
+    #[serde(default)]
+    pub body: String,
     /// Relevance, higher is closer. Comparable only within one response (the first hit has the
     /// highest score); not normalised across queries.
     pub score: f64,
@@ -257,13 +261,36 @@ impl Client {
         exclude: &str,
         limit: usize,
     ) -> Result<Vec<RelatedHit>, Error> {
-        let rb = self
+        self.related_query(text, exclude, limit, false).await
+    }
+
+    /// Like [`Client::related`], each hit with its `body` (one request, no extra gets).
+    pub async fn related_with_bodies(
+        &self,
+        text: &str,
+        exclude: &str,
+        limit: usize,
+    ) -> Result<Vec<RelatedHit>, Error> {
+        self.related_query(text, exclude, limit, true).await
+    }
+
+    async fn related_query(
+        &self,
+        text: &str,
+        exclude: &str,
+        limit: usize,
+        bodies: bool,
+    ) -> Result<Vec<RelatedHit>, Error> {
+        let mut rb = self
             .req(reqwest::Method::GET, self.url(&["related"])?)
             .query(&[
                 ("text", text),
                 ("exclude", exclude),
                 ("limit", &limit.to_string()),
             ]);
+        if bodies {
+            rb = rb.query(&[("include_body", "1")]);
+        }
         Self::read_json(Self::send(rb).await?).await
     }
 

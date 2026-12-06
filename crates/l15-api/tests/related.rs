@@ -57,6 +57,36 @@ async fn ranks_by_words_matched_and_returns_title_and_snippet() {
 }
 
 #[tokio::test]
+async fn include_body_adds_the_cards_visible_text_cut_at_600_characters() {
+    let (app, _) = app().await;
+    let short = create(&app, "Short", "# Head\n\nSome **bold** quasar words.").await;
+    let long = create(&app, "Long", &format!("quasar {}", "x".repeat(700))).await;
+    // Off by default: the body is not sent unless asked for.
+    let (_, v) = get_json(&app, "/related?text=quasar").await;
+    assert!(v[0].get("body").is_none(), "{v}");
+    let (s, v) = get_json(&app, "/related?text=quasar&include_body=1").await;
+    assert_eq!(s, StatusCode::OK);
+    let body_of = |id: &str| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["id"] == id)
+            .map(|h| h["body"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    assert_eq!(body_of(&short), "Head Some bold quasar words.");
+    let long_body = body_of(&long);
+    assert_eq!(
+        long_body.chars().count(),
+        601,
+        "600 characters and an ellipsis"
+    );
+    assert!(long_body.starts_with("quasar xxx") && long_body.ends_with("x…"));
+    let (_, v) = get_json(&app, "/related?text=quasar&include_body=0").await;
+    assert!(v[0].get("body").is_none());
+}
+
+#[tokio::test]
 async fn exclude_hides_the_card_being_edited() {
     let (app, _) = app().await;
     let me = create(&app, "Me", "quasar quasar quasar").await;

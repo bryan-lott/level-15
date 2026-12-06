@@ -77,7 +77,7 @@ pub struct FieldRequest {
 pub async fn field_fetch(client: Client, req: FieldRequest) -> Result<Update, Error> {
     if !req.quiet {
         let hits = client
-            .related(&req.text, &req.exclude, field::SLOTS)
+            .related_with_bodies(&req.text, &req.exclude, field::SLOTS)
             .await?;
         return Ok(Update { hits, quiet: false });
     }
@@ -91,6 +91,7 @@ pub async fn field_fetch(client: Client, req: FieldRequest) -> Result<Update, Er
             id: h.id,
             title: h.title,
             snippet: String::new(),
+            body: String::new(),
             score: 0.0,
         })
         .collect();

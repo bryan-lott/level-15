@@ -484,7 +484,16 @@ async fn screenshot_of_the_field_with_the_editor_over_it() {
             "Cards that match what you are writing sit in front and the rest recede: a field of index cards behind the editor.",
         ),
     ];
-    for (t, b) in notes {
+    // Real cards are a few sentences: some short, some close to the 600 character limit.
+    const MORE: [&str; 4] = [
+        "I wrote this down after a long conversation, and the details are still fresh enough to be useful.",
+        "The main point is to keep it small: one idea, in plain words, with a pointer to the next card.",
+        "Later I want to link this to the cards on the same subject and see which ones turn out to be related.",
+        "If the card grows past a few paragraphs it is really two ideas, and the right thing is to split it.",
+    ];
+    for (i, (t, b)) in notes.into_iter().enumerate() {
+        let b = format!("{b} {}", MORE[..1 + i % 4].join(" "));
+        let b = b.as_str();
         client.create(t, b).await.unwrap();
     }
     let draft = client.create("Writing about notes", "").await.unwrap();
@@ -542,4 +551,191 @@ async fn typing_past_600_visible_characters_turns_the_counter_red_and_saves_ever
         })
         .await;
     assert_eq!(saved.body.len(), text.len(), "nothing was truncated");
+}
+
+// ---- whole cards, ruled lines, reduced motion ------------------------------------------------
+
+/// About `n` characters of plain prose (words of ordinary length, single spaces, ending in a
+/// whole word), starting with `lead`.
+fn prose(lead: &str, n: usize) -> String {
+    const WORDS: [&str; 16] = [
+        "the",
+        "garden",
+        "needs",
+        "water",
+        "every",
+        "morning",
+        "and",
+        "a",
+        "little",
+        "shade",
+        "when",
+        "summer",
+        "afternoons",
+        "turn",
+        "unusually",
+        "hot",
+    ];
+    let mut s = lead.to_string();
+    let mut i = 0;
+    while s.chars().count() < n {
+        s.push(' ');
+        s.push_str(WORDS[i % WORDS.len()]);
+        i += 1;
+    }
+    let mut s: String = s.chars().take(n - 1).collect();
+    s.push('.');
+    s
+}
+
+/// Foreground cards show their whole body; one over 600 visible characters shows the first 600
+/// and "…"; a card in the background shows at most two lines of it. Every foreground body fits
+/// inside its card.
+#[tokio::test(flavor = "multi_thread")]
+async fn foreground_cards_show_their_whole_body_and_background_cards_a_line_or_two() {
+    let opts = l15_uitest::Options {
+        metrics: true,
+        ..Default::default()
+    };
+    let Some(h) = harness!("field_whole_cards", opts) else {
+        return;
+    };
+    let client = h.client();
+    fillers(&client, 8).await;
+    // Exactly 600 visible characters: shown whole. 700: cut at 600 and an ellipsis.
+    let whole = prose("Wombat burrows", 600);
+    assert_eq!(whole.chars().count(), 600);
+    let long = prose("Narwhal tusks", 700);
+    let w = client.create("Wombat card", &whole).await.unwrap();
+    let n = client.create("Narwhal card", &long).await.unwrap();
+    client.create("Draft", "").await.unwrap();
+    start_writing(&h, "Draft");
+    h.type_text("Today I read about the wombat burrows and the narwhal tusks, near the compost soil mulch and seedlings");
+    let s = h.wait_for("both cards in front, measured", |s| {
+        [&w, &n]
+            .iter()
+            .all(|id| s.card(id).is_some_and(|c| c.front() && c.m.is_some()))
+    });
+    drop(s);
+    h.hover_editor();
+    h.wait_for("the field thawed", |s| !s.frozen() && !s.queued());
+    let s = h.settle();
+    let mw = s.card(&w).unwrap().m.clone().unwrap();
+    let mn = s.card(&n).unwrap().m.clone().unwrap();
+    assert_eq!(mw.body, whole, "a 600 character card is shown whole");
+    let cut: String = long.chars().take(600).collect();
+    assert_eq!(mn.body, format!("{cut}…"), "600 characters and an ellipsis");
+    for (name, m) in [("whole", &mw), ("long", &mn)] {
+        assert!(
+            m.room >= 0.0,
+            "{name}: the text overflows its card by {}px",
+            -m.room
+        );
+        assert!(m.lines.len() >= 6, "{name}: {} lines", m.lines.len());
+        // The size at 1280 wide: eprintln for the operator's report.
+        eprintln!(
+            "{name}: {} lines, font {:.1}px, {:.1}px to spare, card {}x{}",
+            m.lines.len(),
+            m.font,
+            m.room,
+            m.w,
+            m.h
+        );
+        assert!(m.font >= 7.0, "{name}: font {}px", m.font);
+    }
+    // Background cards: at most two lines.
+    let back: Vec<_> = s
+        .cards()
+        .filter(|c| !c.front() && c.attr("leaving") != Some("true"))
+        .filter_map(|c| c.m.as_ref())
+        .collect();
+    assert!(!back.is_empty());
+    for m in back {
+        assert!(m.ch <= 2.0 * m.lh + 0.5, "{}px tall, line {}", m.ch, m.lh);
+    }
+}
+
+/// The ruled lines: their spacing is the text's line height, and the first rule is under the
+/// first line; no rule runs through a line of text.
+#[tokio::test(flavor = "multi_thread")]
+async fn ruled_lines_match_the_text_and_never_cross_it() {
+    let opts = l15_uitest::Options {
+        metrics: true,
+        ..Default::default()
+    };
+    let Some(h) = harness!("field_rules", opts) else {
+        return;
+    };
+    let client = h.client();
+    fillers(&client, 4).await;
+    let a = client
+        .create("Wombat card", &prose("Wombat burrows", 450))
+        .await
+        .unwrap();
+    client.create("Draft", "").await.unwrap();
+    start_writing(&h, "Draft");
+    h.type_text("Today I read about the wombat burrows and more wombat facts");
+    let s = h.wait_for("the wombat card in front, measured", |s| {
+        s.card(&a).is_some_and(|c| c.front() && c.m.is_some())
+    });
+    let m = s.card(&a).unwrap().m.clone().unwrap();
+    assert!(m.lines.len() >= 5, "{} lines", m.lines.len());
+    assert!(
+        (m.rule - m.lh).abs() < 0.05,
+        "rule spacing {} against line height {}",
+        m.rule,
+        m.lh
+    );
+    for (k, [top, bottom]) in m.lines.iter().enumerate() {
+        let rule_top = (k + 1) as f64 * m.lh - 0.14 * m.font; // the rule is the bottom .14em of its line box
+        assert!(
+            *bottom <= rule_top + 0.5,
+            "line {k} ends at {bottom:.2}px, its rule starts at {rule_top:.2}px"
+        );
+        assert!(
+            *top >= k as f64 * m.lh - 0.5,
+            "line {k} starts at {top:.2}px, the rule above ends at {:.2}px",
+            k as f64 * m.lh
+        );
+    }
+}
+
+/// With animations off in the desktop settings the page matches `prefers-reduced-motion` and no
+/// card has a transition; with them on, cards slide for the whole `--move`.
+#[tokio::test(flavor = "multi_thread")]
+async fn reduced_motion_turns_the_cards_transition_off() {
+    let still = l15_uitest::Options {
+        reduced_motion: true,
+        ..Default::default()
+    };
+    let Some(h) = harness!("field_reduced_motion", still) else {
+        return;
+    };
+    let client = h.client();
+    fillers(&client, 6).await;
+    client.create("Draft", "").await.unwrap();
+    start_writing(&h, "Draft");
+    let s = h.wait_for("cards in the field", |s| s.cards().count() >= 3);
+    assert!(s.reduced_motion, "the page does not see reduced motion");
+    for c in s.cards() {
+        assert_eq!(c.transition, "0s", "card {:?}", c.id);
+    }
+    drop(h);
+    let Some(h) = harness!("field_normal_motion") else {
+        return;
+    };
+    let client = h.client();
+    fillers(&client, 6).await;
+    client.create("Draft", "").await.unwrap();
+    start_writing(&h, "Draft");
+    let s = h.wait_for("cards in the field", |s| s.cards().count() >= 3);
+    assert!(!s.reduced_motion);
+    for c in s.cards() {
+        assert!(
+            c.transition.split(',').all(|d| d.trim() == "0.4s"),
+            "card {:?}: {}",
+            c.id,
+            c.transition
+        );
+    }
 }
