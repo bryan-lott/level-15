@@ -258,6 +258,22 @@ fn die_with_parent(cmd: &mut Command) {
     }
 }
 
+/// `text` split into pieces of at most [`TYPE_CHUNK`] characters, on character boundaries.
+const TYPE_CHUNK: usize = 100;
+fn type_chunks(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let cut = rest
+            .char_indices()
+            .nth(TYPE_CHUNK)
+            .map_or(rest.len(), |(i, _)| i);
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    out
+}
+
 /// The first complete (newline-terminated) line of `text` containing `needle`. A line without
 /// its newline may still be being written: reading `http://127.` of a half-written address
 /// made the app reject it and exit.
@@ -519,9 +535,12 @@ impl Harness {
         self.xdotool(&["key", "--clearmodifiers", chord]);
     }
 
-    /// Type text with real key events.
+    /// Type text with real key events. Long text goes in chunks, so no single xdotool call
+    /// comes near the 10 s limit on each call (648 characters at 12 ms each is ~8 s).
     pub fn type_text(&self, text: &str) {
-        self.xdotool(&["type", "--clearmodifiers", "--delay", "12", "--", text]);
+        for chunk in type_chunks(text) {
+            self.xdotool(&["type", "--clearmodifiers", "--delay", "12", "--", chunk]);
+        }
     }
 
     /// Click the centre of the first element with this `data-test` id.
@@ -810,6 +829,19 @@ mod tests {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
         assert!(!still, "child {pid} outlived the thread that spawned it");
+    }
+
+    #[test]
+    fn long_text_is_typed_in_chunks_that_keep_every_character() {
+        let text = "é".repeat(250);
+        let chunks = type_chunks(&text);
+        assert_eq!(
+            chunks.iter().map(|c| c.chars().count()).collect::<Vec<_>>(),
+            [100, 100, 50]
+        );
+        assert_eq!(chunks.concat(), text);
+        assert_eq!(type_chunks("hi"), ["hi"]);
+        assert!(type_chunks("").is_empty());
     }
 
     #[test]
