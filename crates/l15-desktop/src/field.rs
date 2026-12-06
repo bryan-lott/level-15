@@ -655,7 +655,7 @@ mod tests {
         // Near the start and the end the window stays inside the paragraph.
         assert_eq!(query_text(&cur, 0, "").text.split(' ').next(), Some("w0"));
         let end = query_text(&cur, cur.len(), "");
-        assert_eq!(end.text.split(' ').last(), Some("w999"));
+        assert_eq!(end.text.split(' ').next_back(), Some("w999"));
         assert_eq!(end.words, 300);
     }
     #[test]

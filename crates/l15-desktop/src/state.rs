@@ -926,6 +926,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod field_tests {
     use super::*;
     use crate::field::Update;
@@ -1144,6 +1145,7 @@ mod field_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod search_overlay_tests {
     use super::*;
 
