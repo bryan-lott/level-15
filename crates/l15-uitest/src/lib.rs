@@ -502,5 +502,10 @@ impl Drop for Harness {
         if let Some(l) = self.display_lock.take() {
             let _ = fs::remove_file(l);
         }
+        if let Some(n) = self.display.strip_prefix(':') {
+            // Xvfb was killed, not asked to exit, so it left these behind.
+            let _ = fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
+            let _ = fs::remove_file(format!("/tmp/.X{n}-lock"));
+        }
     }
 }
