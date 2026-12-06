@@ -566,13 +566,13 @@ pub fn linked(body: &str) -> HashSet<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn ms(n: u64) -> Duration {
+    pub(super) fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
-    fn hit(id: &str, score: f64) -> RelatedHit {
+    pub(super) fn hit(id: &str, score: f64) -> RelatedHit {
         RelatedHit {
             id: id.into(),
             title: format!("T{id}"),
@@ -581,10 +581,10 @@ mod tests {
             score,
         }
     }
-    fn hits(v: &[(&str, f64)]) -> Vec<RelatedHit> {
+    pub(super) fn hits(v: &[(&str, f64)]) -> Vec<RelatedHit> {
         v.iter().map(|(i, s)| hit(i, *s)).collect()
     }
-    fn upd(v: &[(&str, f64)]) -> Update {
+    pub(super) fn upd(v: &[(&str, f64)]) -> Update {
         Update {
             hits: hits(v),
             quiet: false,
@@ -1039,7 +1039,8 @@ mod tests {
             t,
         );
         assert!(f.quiet);
-        assert_eq!(f.cards.len(), QUIET_SLOTS);
+        assert_eq!(f.cards.len(), 15, "the 15 background slots");
+        assert_eq!(QUIET_SLOTS, 15);
         assert!(f.cards.iter().all(|c| c.slot >= FRONT && c.depth >= 0.6));
         assert_eq!(slot_of(&f, "r0"), FRONT);
         // Words arrive: the same cards move forward as a ranking, and the field is not quiet.
@@ -1274,6 +1275,7 @@ mod tests {
 
 #[cfg(test)]
 mod style_tests {
+    use super::tests::{ms, upd};
     use super::*;
 
     fn card(slot: usize, depth: f64, leaving: bool) -> Card {
@@ -1336,5 +1338,63 @@ mod style_tests {
         assert!(css.contains("opacity: 0.25"), "{css}");
         let css = card_style(&card(7, 1.0, false), false);
         assert!(css.contains("opacity: 0.45"), "{css}");
+    }
+
+    // -- boundaries found by mutation testing --
+
+    #[test]
+    fn a_query_of_exactly_the_byte_limit_is_not_cut() {
+        let mut words = vec!["x".repeat(18); 199];
+        words.push("y".repeat(19));
+        let body = words.join(" ");
+        let q = query_text(&body, body.len(), "");
+        assert_eq!(q.text.len(), 3800);
+        assert_eq!(q.words, 200);
+    }
+    #[test]
+    fn a_title_alone_over_the_byte_limit_drops_every_body_word_and_stops() {
+        let title = vec!["t".repeat(150); 30].join(" ");
+        let q = query_text("a b c", 5, &title);
+        assert_eq!(q.words, 0);
+        assert!(q.text.starts_with("ttt"));
+    }
+    #[test]
+    fn slots_have_fixed_tilts() {
+        assert_eq!(slot_pos(0).tilt, -2.5);
+        assert_eq!(slot_pos(1).tilt, -0.5);
+        assert_eq!(slot_pos(2).tilt, 1.5);
+    }
+    #[test]
+    fn a_card_is_five_by_three_in_pixels() {
+        let p = Pos {
+            x: 0.5,
+            y: 0.1,
+            tilt: 0.0,
+        };
+        let r = card_rect(&p, 0.5, 1.6);
+        assert!((r.w - 0.11).abs() < 1e-9, "{r:?}");
+        assert!((r.h - 0.11 * 0.6 * 1.6).abs() < 1e-9, "{r:?}");
+        assert!((r.x - 0.445).abs() < 1e-9 && r.y == 0.1);
+    }
+    #[test]
+    fn a_leaving_card_is_not_given_a_new_exit_time_by_later_rankings() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 9.0)]), t);
+        f.apply(upd(&[("a", 10.0)]), t + ms(1000));
+        f.apply(upd(&[("a", 10.0)]), t + ms(1300));
+        f.prune(t + ms(1400));
+        assert_eq!(f.cards.len(), 1, "b left at 1000 and is gone at 1400");
+    }
+    #[test]
+    fn a_commit_hands_a_vanished_focus_to_the_best_card_and_keeps_a_present_one() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 8.0)]), t);
+        f.focus = Some("b".into());
+        f.commit(upd(&[("a", 10.0), ("b", 8.0)]), t);
+        assert_eq!(f.focus.as_deref(), Some("b"));
+        f.commit(upd(&[("a", 10.0)]), t);
+        assert_eq!(f.focus.as_deref(), Some("a"));
     }
 }
