@@ -87,6 +87,10 @@ async fn related_finds_cards_sharing_words_and_honors_exclude_and_limit() {
         (hits[0].title.as_str(), hits[0].snippet.as_str()),
         ("Stars", "a bright quasar and a nebula")
     );
+    assert!(
+        hits[0].score > hits[1].score && hits[1].score > 0.0,
+        "{hits:?}"
+    );
     assert_eq!(c.related(text, "", 10).await.unwrap().len(), 3);
     assert_eq!(c.related(text, "", 1).await.unwrap().len(), 1);
     assert!(c.related("", "", 10).await.unwrap().is_empty());

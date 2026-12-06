@@ -29,8 +29,24 @@ async fn ranks_by_words_matched_and_returns_title_and_snippet() {
     create(&app, "Unrelated", "Nothing shared here at all.").await;
     // Gardening shares three words (water, far, away), Quasar notes one.
     let text = "Writing about water, and a quasar far away.";
-    let (s, v) = get_json(&app, &format!("/related?text={}", enc(text))).await;
+    let (s, mut v) = get_json(&app, &format!("/related?text={}", enc(text))).await;
     assert_eq!(s, StatusCode::OK);
+    // Each hit carries its relevance score (the desktop maps it to depth): positive, best first.
+    let scores: Vec<f64> = v
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|h| {
+            h.as_object_mut()
+                .unwrap()
+                .remove("score")
+                .unwrap()
+                .as_f64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(scores.len(), 2, "{v}");
+    assert!(scores[0] > scores[1] && scores[1] > 0.0, "{scores:?}");
     assert_eq!(
         v,
         json!([

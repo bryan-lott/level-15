@@ -53,6 +53,9 @@ pub struct RelatedHit {
     pub title: String,
     /// About 160 characters of the card body around the first word shared with the query.
     pub snippet: String,
+    /// Relevance, higher is closer. Comparable only within one response (the first hit has the
+    /// highest score); not normalised across queries.
+    pub score: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
