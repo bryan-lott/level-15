@@ -137,23 +137,17 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
-fn binary(env: &str, name: &str) -> Result<PathBuf, Unavailable> {
-    let path = match std::env::var_os(env) {
-        Some(p) => PathBuf::from(p),
-        None => {
-            let target = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| workspace_root().join("target"));
-            target.join("debug").join(name)
-        }
-    };
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(Unavailable(format!(
-            "{} not built (run scripts/uitest.sh, or set {env})",
-            path.display()
-        )))
+/// The binaries come from `L15_DESKTOP_BIN` / `L15_API_BIN`, which scripts/uitest.sh sets to
+/// copies it made right after building with `--features uitest`. There is no fallback to
+/// `target/debug`: a plain `cargo build` (or `cargo test --workspace`) rebuilds the app there
+/// without the feature, and a test must not run against that.
+fn binary(env: &str) -> Result<PathBuf, Unavailable> {
+    let path = std::env::var_os(env).map(PathBuf::from);
+    match path {
+        Some(p) if p.is_file() => Ok(p),
+        _ => Err(Unavailable(format!(
+            "{env} is not set to a built binary (run scripts/uitest.sh)"
+        ))),
     }
 }
 
@@ -183,8 +177,8 @@ impl Harness {
                 return Err(Unavailable(format!("{tool} is not installed")));
             }
         }
-        let app_bin = binary("L15_DESKTOP_BIN", "l15-desktop")?;
-        let api_bin = binary("L15_API_BIN", "l15-api")?;
+        let app_bin = binary("L15_DESKTOP_BIN")?;
+        let api_bin = binary("L15_API_BIN")?;
         let dir = std::env::temp_dir().join(format!(
             "l15-uitest-{}-{}",
             std::process::id(),

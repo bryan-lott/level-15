@@ -85,3 +85,49 @@ Release build (the workspace's default release profile: `opt-level=3`, no LTO) o
 | caret at 20, peer inserts 7 chars at 0 | caret ends at 27 (every run) |
 
 Typing was done by scripted events, not by hand, so this says nothing about how typing feels.
+
+## UI tests (real keyboard and mouse)
+
+`selftest` dispatches synthetic DOM events from inside the page, so it cannot see a bug where a key never
+reaches the page or reaches an element without the handler (that is how Ctrl-N with nothing focused went
+unnoticed). `crates/l15-uitest` drives the real window instead: a private Xvfb display (the first free
+number from `:90`), an in-memory `l15-api`, and the app with `GDK_BACKEND=x11`, all started and killed by the
+test (only those PIDs, also on panic). Keys and clicks are `xdotool` events through the X server's input
+path (XTEST), so they go X → GTK → WebKit → DOM like a user's. Your Wayland session and `$DISPLAY` are not
+touched.
+
+```
+scripts/uitest.sh                        # builds l15-api and l15-desktop --features uitest, runs the tests
+scripts/uitest.sh --test shortcuts       # one test file; UITEST_THREADS=1 runs the tests one at a time
+```
+
+Needs `Xvfb` and `xdotool` (Arch: `xorg-server-xvfb xdotool`; Debian: `xvfb xdotool`), and ImageMagick's `import`
+for failure screenshots. Without Xvfb or xdotool the tests print `SKIPPED ...` and pass. A test takes about
+a second (one app per test: about 1 s each on the dev machine, 5 tests in 1.9 s with 2 in parallel).
+
+**How the harness sees the window.** The `uitest` cargo feature (off by default, never in a release build)
+makes the app write `L15_UITEST_STATE` (a JSON file, set by the harness) whenever what it shows changes:
+focused element (`data-test` id, else `tag:<name>`), title and body field values, list hits, status, open
+card id, and the viewport rectangle of every element with a `data-test` id (`search`, `new`, `hit`, `title`,
+`body`, `status`). The harness polls it with a timeout; there are no fixed sleeps.
+
+**Writing a test** (`crates/l15-uitest/tests/*.rs`):
+
+```rust
+use l15_uitest::harness;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_n_opens_a_card() {
+    let Some(h) = harness!("ctrl_n_opens_a_card") else { return }; // skips if Xvfb/xdotool are missing
+    h.wait_for("the window", |s| s.element("new").is_some());
+    h.key("ctrl+n");                     // also: h.click("new"), h.click_hit("title"), h.type_text("..")
+    let s = h.wait_for("a card open", |s| s.open.is_some() && s.focus.as_deref() == Some("title"));
+    let card = h.client().get(s.open.as_deref().unwrap()).await.unwrap(); // the API, via a Client
+    assert_eq!(card.body, "");
+}
+```
+
+Give a new element a stable `"data-test": "name"` in `app.rs` to click it by name. State that only the
+server knows (a card saved after a debounce) is checked with `h.until(..)`, which polls an async closure.
+On a failed or timed-out wait, the screenshot, last state file and app log are saved in
+`target/uitest-failures/` and their paths printed.
