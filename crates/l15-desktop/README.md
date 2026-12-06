@@ -37,7 +37,7 @@ undo history as lost at a remote merge (even with `setRangeText`). Also not in v
 
 20 cards behind the editor (`src/field.rs`, pure and unit-tested): the text around the caret (current and previous paragraph, 300 words, plus the title) goes to `GET /related`; relative score sets depth (scale 1.0..0.6, opacity, z-order); 5 foreground slots in the gutters beside the editor, 15 background slots in the gaps between them and along the top edge. Cards hang from the middle of their top edge, and the layout guarantees that every card's title band (top 30%) is at least half visible, not under the editor, the window's buttons or any nearer card, at 1280x800, 1920x1080 and 1024x768 (unit test `every_cards_title_band_shows_at_the_usual_window_sizes`). A foreground card shows its whole body as plain text (Markdown stripped, `l15_core::visible_text`), at most 600 characters and then "…"; the font is sized from the card width (22vw / 30) so 600 characters fit the 5:3 card; the ruled lines are one line-height tile on the bottom edge of each text line. A background card shows a line or two, faded. The bodies come in the same `GET /related?include_body=1` response (no extra request). Same ranking, same places. Cards slide/rescale/fade with CSS `transform`/`opacity` (400 ms; with `prefers-reduced-motion` they just appear: no transition, tested by starting the window with GTK animations off). Re-rank: 250 ms debounce, at least every 1.5 s while typing, one request at a time (awaited beside the actor loop, never in front of input), stale answers dropped, 15% hysteresis, frozen while the mouse is over the field or the keyboard is in it. Click opens a card; the `link` button or Ctrl-click inserts `[[id]]` at the caret; `Esc` (not during IME, not in title/search) moves focus to the field, arrows walk the cards, Enter opens, `l` links, any other key returns to the editor. Search lives in an overlay (Ctrl-K or `/`, Esc closes; Enter opens the first hit) so the field can fill the window; the Markdown preview is hidden until Ctrl-P. Counters: body 600 / title 80 visible characters (`l15_core::visible_len`), soft only.
 
-Timing tests: `L15_PERF=1 UITEST_RELEASE=1 UITEST_THREADS=1 scripts/uitest.sh --test perf` (not yet reliable, see handoff).
+Timing tests: `L15_PERF=1 UITEST_RELEASE=1 UITEST_THREADS=1 scripts/uitest.sh --test perf`.
 
 ## Layout
 
@@ -87,6 +87,9 @@ Release build (the workspace's default release profile: `opt-level=3`, no LTO) o
 | binary | 17.8 MB (13.3 MB after `strip`) |
 | memory at idle (PSS) | 125 MB own process, 273 MB with the WebKit child processes |
 | keystroke -> preview updated (50 synthetic keystrokes) | p50 16 ms, p95 17 ms (one 60 Hz frame) |
+| keystroke -> preview updated, field re-ranking and sliding, counter on (108 synthetic keystrokes, 40 topic cards, preview on) | p50 91-92 ms, p95 209-218 ms (nested KWin and Xvfb alike). **Misses the 16 ms target**: while cards transition the page gets ~41 frames/s (worst gap 80-87 ms) and each keystroke waits for a frame. Removing blur from the card shadows took it from 197 ms; hiding the background cards or showing only four got ~50 ms; nothing tried got near 16 |
+| 2,000-card store, typing stopped -> card in front / field settled (Xvfb, software rendering, `tests/perf.rs`, 8 rounds) | p50 179 ms / 260 ms, p95 1067 ms / 1067 ms (first round, cold) |
+| page frame rate while cards slide (same run) | median 52 fps, frame gap p95 47 ms, worst 64 ms |
 | remote edit -> textarea updated | 16-21 ms |
 | caret at 20, peer inserts 7 chars at 0 | caret ends at 27 (every run) |
 
