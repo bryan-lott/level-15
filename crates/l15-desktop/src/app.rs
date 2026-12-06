@@ -339,6 +339,8 @@ fn Root() -> Element {
         }
     });
     use_future(move || forward_dom(ui));
+    #[cfg(feature = "uitest")]
+    use_future(move || crate::uitest::run(view));
     use_wry_event_handler(move |event, _| {
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
@@ -374,15 +376,22 @@ fn Root() -> Element {
             div { class: "side",
                 div { class: "top",
                     input {
+                        "data-test": "search",
                         placeholder: "search",
                         oninput: move |e| ui.send(Msg::Query(e.value())),
                     }
-                    button { onclick: move |_| ui.send(Msg::New), "+ new" }
+                    button {
+                        "data-test": "new",
+                        onclick: move |_| ui.send(Msg::New),
+                        "+ new"
+                    }
                 }
                 div { class: "list",
                     for hit in st.list.hits.iter() {
                         div {
                             key: "{hit.id}",
+                            "data-test": "hit",
+                            "data-id": "{hit.id}",
                             class: if open_id.as_deref() == Some(hit.id.as_str()) { "sel" },
                             onclick: {
                                 let id = hit.id.clone();
@@ -402,6 +411,7 @@ fn Root() -> Element {
                             input {
                                 key: "{g}",
                                 class: "title",
+                                "data-test": "title",
                                 initial_value: "{st.title_seed}",
                                 onmounted: move |e| {
                                     if focus_title {
@@ -417,6 +427,7 @@ fn Root() -> Element {
                         }
                         textarea {
                             id: "ta",
+                            "data-test": "body",
                             "data-epoch": "{epoch}",
                             spellcheck: false,
                             initial_value: "{st.body_seed}",
@@ -443,7 +454,7 @@ fn Root() -> Element {
             } else {
                 div { class: "empty", "Pick a card, or press Ctrl-N for a new one." }
             }
-            div { class: "status", "{st.status}" }
+            div { class: "status", "data-test": "status", "{st.status}" }
         }
     }
 }

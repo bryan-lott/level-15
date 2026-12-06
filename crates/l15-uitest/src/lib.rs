@@ -1,0 +1,497 @@
+//! Click tests for `l15-desktop`: the real window, a private Xvfb display, real X11 input.
+//!
+//! A [`Harness`] starts three child processes of its own (Xvfb on the first free display from
+//! `:90`, an in-memory `l15-api`, and `l15-desktop` built with `--features uitest`) and kills
+//! exactly those on drop, also when the test panics. Keys and clicks are sent with `xdotool`
+//! through the X server's input path (XTEST), so they travel X -> GTK -> WebKit -> DOM like a
+//! user's. What the window shows comes back through the JSON file the app writes when it is
+//! built with `uitest` (`L15_UITEST_STATE`): focused element, field values, element rectangles.
+//!
+//! Tests start with `let Some(h) = harness!("name") else { return };`: that skips with a message
+//! when Xvfb, xdotool or the binaries are missing.
+use serde::Deserialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub use l15_client::Client;
+
+/// How long any wait may take before the test fails.
+pub const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Start a harness, or skip the test (print why and return `None`).
+#[macro_export]
+macro_rules! harness {
+    ($name:expr) => {
+        match $crate::Harness::start($name) {
+            Ok(h) => Some(h),
+            Err($crate::Unavailable(why)) => {
+                eprintln!("SKIPPED {}: {why}", $name);
+                None
+            }
+        }
+    };
+}
+
+/// Why a test cannot run here.
+#[derive(Debug)]
+pub struct Unavailable(pub String);
+
+/// One element with a `data-test` id, as the page reports it. Rectangles are viewport pixels.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Element {
+    pub test: String,
+    pub id: Option<String>,
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Hit {
+    pub id: String,
+    pub title: String,
+}
+
+/// The app's snapshot (see `crates/l15-desktop/src/uitest.rs`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct State {
+    /// Counts snapshots; changes whenever anything shown changed.
+    pub n: u64,
+    /// `data-test` of the focused element, else `tag:<name>` (`tag:body` when nothing is focused).
+    pub focus: Option<String>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub status: String,
+    /// Id of the open card.
+    pub open: Option<String>,
+    pub hits: Vec<Hit>,
+    pub elements: Vec<Element>,
+}
+
+impl State {
+    pub fn element(&self, test: &str) -> Option<&Element> {
+        self.elements.iter().find(|e| e.test == test)
+    }
+    /// The list entry whose title is `title`.
+    pub fn hit(&self, title: &str) -> Option<&Element> {
+        self.elements
+            .iter()
+            .find(|e| e.test == "hit" && e.text == title)
+    }
+}
+
+pub struct Harness {
+    name: String,
+    display: String,
+    window: String,
+    api_url: String,
+    state_file: PathBuf,
+    dir: PathBuf,
+    /// Spawn order; killed in reverse.
+    children: Vec<(&'static str, Child)>,
+    /// Marks our display number as taken for other test processes (see `claim_display`).
+    display_lock: Option<PathBuf>,
+}
+
+/// Reserve display `n` among concurrent test processes: two of them could otherwise both see
+/// `:n` free and both start an Xvfb there, and one would then drive the other's. The lock file
+/// holds the owner's pid; one whose owner is gone is stale and taken over.
+fn claim_display(n: u32) -> bool {
+    let lock = PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock"));
+    for _ in 0..2 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = write!(f, "{}", std::process::id());
+                return true;
+            }
+            Err(_) => {
+                let owner = fs::read_to_string(&lock).unwrap_or_default();
+                let alive = owner
+                    .trim()
+                    .parse::<u32>()
+                    .map(|p| Path::new(&format!("/proc/{p}")).exists())
+                    .unwrap_or(true);
+                if alive {
+                    return false;
+                }
+                let _ = fs::remove_file(&lock);
+            }
+        }
+    }
+    false
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root")
+}
+
+fn binary(env: &str, name: &str) -> Result<PathBuf, Unavailable> {
+    let path = match std::env::var_os(env) {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let target = std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| workspace_root().join("target"));
+            target.join("debug").join(name)
+        }
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(Unavailable(format!(
+            "{} not built (run scripts/uitest.sh, or set {env})",
+            path.display()
+        )))
+    }
+}
+
+fn wait_for_line(file: &Path, needle: &str, child: &mut Child) -> Result<String, String> {
+    let t0 = Instant::now();
+    while t0.elapsed() < TIMEOUT {
+        if let Some(l) = fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .find(|l| l.contains(needle))
+        {
+            return Ok(l.to_string());
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!("exited early ({st})"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(format!("no line with {needle:?} after {TIMEOUT:?}"))
+}
+
+impl Harness {
+    /// Start Xvfb, an in-memory API and the app, and wait for the window's first snapshot.
+    pub fn start(name: &str) -> Result<Harness, Unavailable> {
+        for tool in ["Xvfb", "xdotool"] {
+            if !have_tool(tool) {
+                return Err(Unavailable(format!("{tool} is not installed")));
+            }
+        }
+        let app_bin = binary("L15_DESKTOP_BIN", "l15-desktop")?;
+        let api_bin = binary("L15_API_BIN", "l15-api")?;
+        let dir = std::env::temp_dir().join(format!(
+            "l15-uitest-{}-{}",
+            std::process::id(),
+            name.replace(|c: char| !c.is_alphanumeric(), "_")
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| Unavailable(format!("temp dir: {e}")))?;
+        let mut h = Harness {
+            name: name.into(),
+            display: String::new(),
+            window: String::new(),
+            api_url: String::new(),
+            state_file: dir.join("state.json"),
+            dir,
+            children: vec![],
+            display_lock: None,
+        };
+        // `h` owns the children from here on: an early return or panic kills them (Drop).
+        h.start_xvfb()?;
+        h.start_api(&api_bin)?;
+        h.start_app(&app_bin)?;
+        Ok(h)
+    }
+
+    fn spawn(&mut self, what: &'static str, mut cmd: Command) -> Result<usize, Unavailable> {
+        let log = fs::File::create(self.dir.join(format!("{what}.log")))
+            .map_err(|e| Unavailable(e.to_string()))?;
+        cmd.stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log);
+        let child = cmd
+            .spawn()
+            .map_err(|e| Unavailable(format!("cannot start {what}: {e}")))?;
+        self.children.push((what, child));
+        Ok(self.children.len() - 1)
+    }
+
+    fn start_xvfb(&mut self) -> Result<(), Unavailable> {
+        for n in 90..190 {
+            if Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+                || Path::new(&format!("/tmp/.X{n}-lock")).exists()
+                || !claim_display(n)
+            {
+                continue;
+            }
+            self.display_lock = Some(PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock")));
+            let mut cmd = Command::new("Xvfb");
+            cmd.args([
+                &format!(":{n}"),
+                "-screen",
+                "0",
+                "1280x800x24",
+                "-nolisten",
+                "tcp",
+            ]);
+            let i = self.spawn("xvfb", cmd)?;
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(5) {
+                // Another test file may have taken the number a moment before us: then our
+                // Xvfb exits and we try the next one.
+                if self.children[i].1.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                let up = Command::new("xdotool")
+                    .arg("getdisplaygeometry")
+                    .env("DISPLAY", format!(":{n}"))
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if up {
+                    self.display = format!(":{n}");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let (_, mut c) = self.children.remove(i);
+            let _ = c.kill();
+            let _ = c.wait();
+            if let Some(l) = self.display_lock.take() {
+                let _ = fs::remove_file(l);
+            }
+        }
+        Err(Unavailable("no Xvfb could be started on :90..:189".into()))
+    }
+
+    fn start_api(&mut self, bin: &Path) -> Result<(), Unavailable> {
+        let mut cmd = Command::new(bin);
+        cmd.env("L15_STORE", "mem").env("L15_BIND", "127.0.0.1:0");
+        let i = self.spawn("api", cmd)?;
+        let line = wait_for_line(
+            &self.dir.join("api.log"),
+            "API on http://",
+            &mut self.children[i].1,
+        )
+        .map_err(|e| Unavailable(format!("api: {e}")))?;
+        let url = line
+            .split("http://")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next());
+        self.api_url = format!("http://{}", url.unwrap_or_default());
+        Ok(())
+    }
+
+    fn start_app(&mut self, bin: &Path) -> Result<(), Unavailable> {
+        let mut cmd = Command::new(bin);
+        cmd.args(["--api", &self.api_url])
+            .env("DISPLAY", &self.display)
+            .env("GDK_BACKEND", "x11")
+            .env("L15_UITEST_STATE", &self.state_file)
+            .env("NO_AT_BRIDGE", "1")
+            .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+            .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+            .env("XDG_DATA_HOME", self.dir.join("data"))
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("L15_API_URL")
+            .env_remove("L15_SELFTEST");
+        let i = self.spawn("app", cmd)?;
+        let pid = self.children[i].1.id();
+        let out = Command::new("xdotool")
+            .args([
+                "search",
+                "--sync",
+                "--onlyvisible",
+                "--pid",
+                &pid.to_string(),
+            ])
+            .env("DISPLAY", &self.display)
+            .output()
+            .map_err(|e| Unavailable(format!("xdotool search: {e}")))?;
+        let ids = String::from_utf8_lossy(&out.stdout);
+        let Some(win) = ids.lines().find(|l| !l.trim().is_empty()) else {
+            let log = fs::read_to_string(self.dir.join("app.log")).unwrap_or_default();
+            return Err(Unavailable(format!("the app opened no window: {log}")));
+        };
+        self.window = win.trim().to_string();
+        self.xdotool(&["windowfocus", "--sync", &self.window.clone()]);
+        self.wait_for("the first snapshot", |s| s.n > 0);
+        Ok(())
+    }
+
+    // ---- observing -------------------------------------------------------------------
+
+    pub fn api_url(&self) -> &str {
+        &self.api_url
+    }
+
+    /// A client for the test API (the app uses the same one).
+    pub fn client(&self) -> Client {
+        Client::new(&self.api_url)
+    }
+
+    pub fn state(&self) -> Option<State> {
+        let text = fs::read_to_string(&self.state_file).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Poll the snapshot until `pred` holds; fail the test (with a screenshot) after
+    /// [`TIMEOUT`]. Returns the snapshot that satisfied it.
+    pub fn wait_for(&self, what: &str, pred: impl Fn(&State) -> bool) -> State {
+        let t0 = Instant::now();
+        while t0.elapsed() < TIMEOUT {
+            if let Some(s) = self.state().filter(&pred) {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out after {TIMEOUT:?} waiting for {what}");
+    }
+
+    /// Run `f` until it returns `Some`; fail after [`TIMEOUT`]. For things only the API shows.
+    pub async fn until<T, Fut: std::future::Future<Output = Option<T>>>(
+        &self,
+        what: &str,
+        mut f: impl FnMut() -> Fut,
+    ) -> T {
+        let t0 = Instant::now();
+        while t0.elapsed() < TIMEOUT {
+            if let Some(v) = f().await {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out after {TIMEOUT:?} waiting for {what}");
+    }
+
+    // ---- acting ----------------------------------------------------------------------
+
+    fn xdotool(&self, args: &[&str]) -> String {
+        let out = Command::new("xdotool")
+            .args(args)
+            .env("DISPLAY", &self.display)
+            .output()
+            .unwrap_or_else(|e| panic!("xdotool: {e}"));
+        assert!(
+            out.status.success(),
+            "xdotool {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into()
+    }
+
+    /// Press a key chord such as `ctrl+n` or `Return`, through the X server's input path.
+    pub fn key(&self, chord: &str) {
+        self.xdotool(&["key", "--clearmodifiers", chord]);
+    }
+
+    /// Type text with real key events.
+    pub fn type_text(&self, text: &str) {
+        self.xdotool(&["type", "--clearmodifiers", "--delay", "12", "--", text]);
+    }
+
+    /// Click the centre of the first element with this `data-test` id.
+    pub fn click(&self, test: &str) {
+        let s = self.state().expect("no snapshot yet");
+        let e = s
+            .element(test)
+            .unwrap_or_else(|| panic!("no element with data-test={test:?}"))
+            .clone();
+        self.click_at(&e);
+    }
+
+    /// Click the list entry with this title.
+    pub fn click_hit(&self, title: &str) {
+        let s = self.state().expect("no snapshot yet");
+        let e = s
+            .hit(title)
+            .unwrap_or_else(|| panic!("no list entry {title:?}"))
+            .clone();
+        self.click_at(&e);
+    }
+
+    fn click_at(&self, e: &Element) {
+        // The window has no decorations (no window manager), so viewport pixels plus the
+        // window's origin are screen pixels.
+        let geo = self.xdotool(&["getwindowgeometry", "--shell", &self.window]);
+        let get = |k: &str| -> f64 {
+            geo.lines()
+                .find_map(|l| l.strip_prefix(&format!("{k}=")))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0)
+        };
+        let x = get("X") + e.x + e.w / 2.0;
+        let y = get("Y") + e.y + e.h / 2.0;
+        self.xdotool(&[
+            "mousemove",
+            &format!("{}", x as i64),
+            &format!("{}", y as i64),
+            "click",
+            "1",
+        ]);
+    }
+
+    // ---- failures --------------------------------------------------------------------
+
+    /// Save a screenshot of the whole display; returns its path.
+    pub fn screenshot(&self, path: &Path) -> bool {
+        fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).ok();
+        Command::new("import")
+            .args(["-window", "root", "-display", &self.display])
+            .arg(format!("png:{}", path.display()))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    fn save_failure(&self) {
+        let out = workspace_root().join("target/uitest-failures");
+        let stem = out.join(self.name.replace(|c: char| !c.is_alphanumeric(), "_"));
+        let png = stem.with_extension("png");
+        let json = stem.with_extension("json");
+        let logs = stem.with_extension("log");
+        if self.screenshot(&png) {
+            eprintln!("uitest failure screenshot: {}", png.display());
+        }
+        if fs::copy(&self.state_file, &json).is_ok() {
+            eprintln!("uitest failure state: {}", json.display());
+        }
+        let app = fs::read_to_string(self.dir.join("app.log")).unwrap_or_default();
+        if fs::write(&logs, app).is_ok() {
+            eprintln!("uitest failure app log: {}", logs.display());
+        }
+    }
+}
+
+fn have_tool(tool: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
+        .unwrap_or(false)
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if std::thread::panicking() && !self.display.is_empty() {
+            self.save_failure();
+        }
+        // Only our own children, newest first (app, api, Xvfb); never by name.
+        for (_, c) in self.children.iter_mut().rev() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+        if let Some(l) = self.display_lock.take() {
+            let _ = fs::remove_file(l);
+        }
+    }
+}
