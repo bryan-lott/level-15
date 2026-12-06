@@ -97,6 +97,24 @@ pub struct Harness {
     display_lock: Option<PathBuf>,
 }
 
+/// Is an X server running on display `n`? A server killed with SIGKILL (as `Drop` does) leaves
+/// its socket and lock file behind; those are removed here, so numbers do not run out.
+fn display_in_use(n: u32) -> bool {
+    let socket = format!("/tmp/.X11-unix/X{n}");
+    let lock = format!("/tmp/.X{n}-lock");
+    let lock_owner_alive = fs::read_to_string(&lock)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
+    let listening = std::os::unix::net::UnixStream::connect(&socket).is_ok();
+    if lock_owner_alive || listening {
+        return true;
+    }
+    let _ = fs::remove_file(&socket);
+    let _ = fs::remove_file(&lock);
+    false
+}
+
 /// Reserve display `n` among concurrent test processes: two of them could otherwise both see
 /// `:n` free and both start an Xvfb there, and one would then drive the other's. The lock file
 /// holds the owner's pid; one whose owner is gone is stale and taken over.
@@ -218,10 +236,7 @@ impl Harness {
 
     fn start_xvfb(&mut self) -> Result<(), Unavailable> {
         for n in 90..190 {
-            if Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
-                || Path::new(&format!("/tmp/.X{n}-lock")).exists()
-                || !claim_display(n)
-            {
+            if display_in_use(n) || !claim_display(n) {
                 continue;
             }
             self.display_lock = Some(PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock")));
