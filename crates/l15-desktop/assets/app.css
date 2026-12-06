@@ -51,19 +51,19 @@ html, body { margin: 0; height: 100%; background: #14161a; color: #d8dbe0; font:
 /* ---- the editor, floating over the field ---- */
 .bar { position: absolute; left: .6em; top: .6em; z-index: 700; display: flex; gap: 6px; }
 .bar button { background: #2a2f38; color: inherit; border: 1px solid #3a404c; border-radius: 4px; padding: 3px 10px; cursor: pointer; }
-.panel { position: absolute; z-index: 500; left: 26vw; top: 8vh; width: 48vw; height: 84vh; box-sizing: border-box; display: flex; flex-direction: column;
+.panel { position: absolute; z-index: 500; left: 27vw; top: 8vh; width: 46vw; height: 84vh; isolation: isolate; box-sizing: border-box; display: flex; flex-direction: column;
          background: #181b20; border: 1px solid #3a404c; border-radius: 8px; overflow: hidden;
          /* No blurred shadow (see the field's note): a hard dark frame instead. */
          box-shadow: none; border-color: #4a5160; }
 .edit { flex: 3; display: flex; flex-direction: column; min-height: 0; }
 .edit input.title { border: 0; border-bottom: 1px solid #2c3038; outline: 0; padding: 10px 14px; background: #14161a; color: inherit; font: 600 18px system-ui, sans-serif; }
 #ta { flex: 1; width: 100%; box-sizing: border-box; border: 0; resize: none; outline: 0; padding: 12px 14px; background: #14161a; color: inherit; font: 14px/1.5 ui-monospace, monospace; }
-.right { flex: 2; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid #2c3038; }
+.right { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid #2c3038; }
 #pv { flex: 1; padding: 8px 18px; overflow: auto; min-height: 0; }
 #pv pre { background: #1d2026; padding: 8px; border-radius: 4px; overflow: auto; }
 #pv table { border-collapse: collapse; } #pv td, #pv th { border: 1px solid #3a404c; padding: 3px 8px; }
 #pv a { color: #7aa2ff; }
-.backlinks { border-top: 1px solid #2c3038; max-height: 30%; overflow: auto; background: #1a1d22; }
+.backlinks { border-top: 1px solid #2c3038; max-height: 30vh; overflow: auto; background: #1a1d22; }
 .backlinks h4 { margin: 0; padding: 6px 10px; font-size: 12px; color: #8b93a1; text-transform: uppercase; letter-spacing: .05em; }
 .backlinks div.bl { padding: 4px 10px; cursor: pointer; color: #7aa2ff; }
 .empty { flex: 1; display: flex; align-items: center; justify-content: center; color: #8b93a1; }
@@ -87,3 +87,5 @@ html, body { margin: 0; height: 100%; background: #14161a; color: #d8dbe0; font:
 .tcount { position: absolute; right: 12px; top: 14px; z-index: 5; font: 12px ui-monospace, monospace; color: #6b7280; pointer-events: none; }
 .tcount.amber { color: #e0a43a; }
 .tcount.over { color: #ef5b5b; font-weight: 700; }
+.right.open { flex: 2; }
+.backlinks.none h4 { font-weight: 400; text-transform: none; letter-spacing: 0; }

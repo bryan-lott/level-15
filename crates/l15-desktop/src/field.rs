@@ -134,9 +134,9 @@ pub fn query_text(body: &str, caret: usize, title: &str) -> Query {
 /// The editor panel as shares of the window (CSS: left, top, width, height). The layout keeps
 /// the foreground cards in the gutters beside it.
 pub const EDITOR: Rect = Rect {
-    x: 0.26,
+    x: 0.27,
     y: 0.08,
-    w: 0.48,
+    w: 0.46,
     h: 0.84,
 };
 /// A card is this share of the window's width, 5:3.
@@ -1428,6 +1428,18 @@ mod style_tests {
         }
     }
 
+    #[test]
+    fn a_card_in_the_background_holds_only_the_start_of_its_body() {
+        let mut c = card(5, 0.6, false);
+        c.body = "é".repeat(BACK_CHARS + 50);
+        assert_eq!(shown_body(&c).chars().count(), BACK_CHARS);
+        c.body = "é".repeat(BACK_CHARS);
+        assert_eq!(shown_body(&c), c.body, "exactly the limit is not cut");
+        c.slot = FRONT - 1;
+        c.body = "x".repeat(600);
+        assert_eq!(shown_body(&c).len(), 600, "the foreground holds it all");
+        assert!(slot_pos(FRONT).tilt == 0.0 && slot_pos(0).tilt != 0.0);
+    }
     #[test]
     fn a_card_is_placed_with_transform_and_opacity_only() {
         let css = card_style(&card(0, 0.0, false), false);

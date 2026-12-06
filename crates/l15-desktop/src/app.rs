@@ -642,10 +642,10 @@ fn Root() -> Element {
                             }
                         }
                     }
-                    div { class: "right",
+                    div { class: if st.preview_open { "right open" } else { "right" },
                         if st.preview_open { div { id: "pv", "data-test": "preview", dangerous_inner_html: "{html}" } }
-                        div { class: "backlinks", "data-test": "backlinks",
-                            h4 { "Backlinks" }
+                        div { class: if st.backlinks.is_empty() { "backlinks none" } else { "backlinks" }, "data-test": "backlinks",
+                            h4 { if st.backlinks.is_empty() { "No backlinks" } else { "Backlinks" } }
                             for (id, title) in st.backlinks.iter() {
                                 div {
                                     key: "{id}",

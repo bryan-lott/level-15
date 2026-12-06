@@ -762,3 +762,30 @@ async fn reduced_motion_turns_the_cards_transition_off() {
         );
     }
 }
+
+/// Typing without a pause for longer than the maximum re-rank interval (1.5 s) loses no keystroke, and
+/// once typing stops the field catches up: the card the text is about comes to the front.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_through_a_due_rerank_loses_nothing_and_the_field_follows_afterwards() {
+    let Some(h) = harness!("field_typing_through") else {
+        return;
+    };
+    let client = h.client();
+    fillers(&client, 6).await;
+    let a = client
+        .create("Wombat card", &prose("Wombat burrows", 200))
+        .await
+        .unwrap();
+    client.create("Draft", "").await.unwrap();
+    start_writing(&h, "Draft");
+    // About 4 seconds of typing at xdotool's pace: a re-rank is due at least twice meanwhile.
+    let text = "wombat burrows ".repeat(20);
+    h.type_text(&text);
+    let s = h.wait_for("every keystroke in the editor", |s| {
+        s.body.as_deref() == Some(text.as_str())
+    });
+    assert_eq!(s.body.as_deref(), Some(text.as_str()));
+    h.wait_for("the wombat card in front after typing stops", |s| {
+        s.card(&a).is_some_and(|c| c.front())
+    });
+}
