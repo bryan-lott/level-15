@@ -1320,6 +1320,25 @@ pub(super) mod tests {
         assert!(f.quiet);
     }
     #[test]
+    fn either_side_being_quiet_is_enough_to_show_at_once() {
+        let t = Instant::now();
+        // A quiet field meeting a real ranking over the same cards.
+        let mut f = Field::default();
+        let mut q = upd(&[("a", 1.0), ("b", 1.0)]);
+        q.quiet = true;
+        f.apply(q, t);
+        f.apply_while_typing(upd(&[("a", 10.0), ("b", 9.0)]), t);
+        assert!(!f.has_queued(), "a quiet field takes the first ranking");
+        // A real field meeting a quiet ranking over the same cards.
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 9.0)]), t);
+        let mut q = upd(&[("a", 1.0), ("b", 1.0)]);
+        q.quiet = true;
+        f.apply_while_typing(q, t);
+        assert!(!f.has_queued());
+        assert!(f.quiet);
+    }
+    #[test]
     fn a_ranking_shown_after_a_held_one_drops_the_held_one() {
         let t = Instant::now();
         let mut f = Field::default();
