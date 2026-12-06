@@ -301,6 +301,10 @@ pub async fn run(api: String) {
     lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
     rec("field_animating_keystrokes", format!("{}", lat.len()));
     rec(
+        "field_animating_keystroke_ms_slowest_10",
+        format!("{:.0?}", &lat[lat.len() - 10..]),
+    );
+    rec(
         "field_animating_keystroke_to_preview_ms_p50",
         format!("{:.0}", lat[lat.len() / 2]),
     );

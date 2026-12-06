@@ -34,8 +34,13 @@ const SNAPSHOT_JS: &str = r#"
         const t = r.top - top;
         if (!lines.some((l) => Math.abs(l[0] - t) < 1)) lines.push([t, r.bottom - top]);
       }
-      const bs = cs.backgroundSize.split(' ');
-      return { body: cb.textContent, lh: parseFloat(cs.lineHeight), rule: parseFloat(bs[bs.length - 1]),
+      // The ruled lines are rectangles in the paper's background picture, in units of the card's em.
+      const em = parseFloat(getComputedStyle(c).fontSize);
+      const bg = getComputedStyle(paper).backgroundImage;
+      const svg = decodeURIComponent(bg.slice(bg.indexOf(',') + 1, bg.lastIndexOf('"')));
+      const rules = [...svg.matchAll(/<rect x='1\.936' y='([\d.]+)' width='[\d.]+' height='([\d.]+)'/g)]
+        .map((m) => [parseFloat(m[1]) * em - cb.offsetTop, (parseFloat(m[1]) + parseFloat(m[2])) * em - cb.offsetTop]);
+      return { body: cb.textContent, lh: parseFloat(cs.lineHeight), rules,
                font: parseFloat(cs.fontSize), lines, room: paper.clientHeight - (cb.offsetTop + cb.offsetHeight),
                ch: cb.clientHeight, w: c.offsetWidth, h: c.offsetHeight };
     } finally { c.remove(); }

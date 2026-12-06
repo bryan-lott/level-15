@@ -689,21 +689,36 @@ async fn ruled_lines_match_the_text_and_never_cross_it() {
     let m = s.card(&a).unwrap().m.clone().unwrap();
     assert!(m.lines.len() >= 5, "{} lines", m.lines.len());
     assert!(
-        (m.rule - m.lh).abs() < 0.05,
-        "rule spacing {} against line height {}",
-        m.rule,
-        m.lh
+        m.rules.len() >= m.lines.len(),
+        "{} rules for {} lines",
+        m.rules.len(),
+        m.lines.len()
     );
+    for pair in m.rules.windows(2) {
+        assert!(
+            (pair[1][0] - pair[0][0] - m.lh).abs() < 0.3,
+            "rule spacing {} against line height {}",
+            pair[1][0] - pair[0][0],
+            m.lh
+        );
+    }
     for (k, [top, bottom]) in m.lines.iter().enumerate() {
-        let rule_top = (k + 1) as f64 * m.lh - 0.14 * m.font; // the rule is the bottom .14em of its line box
+        // Each rule sits under its line (in the bottom .14em of the line box) and above the next one.
+        let [rule_top, _] = m.rules[k];
         assert!(
             *bottom <= rule_top + 0.5,
             "line {k} ends at {bottom:.2}px, its rule starts at {rule_top:.2}px"
         );
+        let above = if k == 0 { 0.0 } else { m.rules[k - 1][1] };
         assert!(
-            *top >= k as f64 * m.lh - 0.5,
-            "line {k} starts at {top:.2}px, the rule above ends at {:.2}px",
-            k as f64 * m.lh
+            *top >= above - 0.5,
+            "line {k} starts at {top:.2}px, the rule above ends at {above:.2}px"
+        );
+        let box_bottom = (k + 1) as f64 * m.lh;
+        assert!(
+            (m.rules[k][1] - box_bottom).abs() < 0.8,
+            "rule {k} ends at {:.2}px, its line box at {box_bottom:.2}px",
+            m.rules[k][1]
         );
     }
 }

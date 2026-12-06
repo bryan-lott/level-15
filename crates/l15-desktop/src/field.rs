@@ -224,7 +224,11 @@ const BACK_AT: [(f64, f64); SLOTS - FRONT] = [
 /// gives the same picture.
 pub fn slot_pos(slot: usize) -> Pos {
     let slot = slot.min(SLOTS - 1);
-    let tilt = ((slot * 37 % 11) as f64 - 5.0) * 0.5;
+    let tilt = if slot < FRONT {
+        ((slot * 37 % 11) as f64 - 5.0) * 0.5
+    } else {
+        0.0
+    };
     let (x, y) = if slot < FRONT {
         FRONT_AT[slot]
     } else {
@@ -327,6 +331,21 @@ pub struct Card {
     /// Fading out: kept `MOVE` long, then dropped.
     pub leaving: bool,
     left_at: Option<Instant>,
+}
+
+/// The first characters of a card's body that a card in the background lays out: it shows two lines
+/// (about 60 characters each), and laying out all of a 600-character body for it is wasted work.
+pub const BACK_CHARS: usize = 140;
+
+/// The body text a card's page element holds: all of it in the foreground, the start of it behind.
+pub fn shown_body(c: &Card) -> &str {
+    if c.slot < FRONT {
+        return &c.body;
+    }
+    c.body
+        .char_indices()
+        .nth(BACK_CHARS)
+        .map_or(&c.body, |(i, _)| &c.body[..i])
 }
 
 /// A ranking waiting to be shown.

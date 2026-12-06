@@ -552,7 +552,7 @@ fn Root() -> Element {
                                         div { class: "tab", "linked" }
                                     }
                                     div { class: "ctitle", "{c.title}" }
-                                    div { class: "cbody", "{c.body}" }
+                                    div { class: "cbody", "{field::shown_body(c)}" }
                                     button {
                                         class: "linkbtn",
                                         "data-test": "link",
