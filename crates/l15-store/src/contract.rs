@@ -219,6 +219,71 @@ async fn list_all(a: &S, b: &S) -> Result<Value> {
     Ok(json!({"total": all.len()}))
 }
 
+/// Related search: OR over the query's words, rarer shared words rank higher, `exclude` and
+/// `limit` are honored, and a query with no usable words relates to nothing.
+async fn related(a: &S, b: &S) -> Result<Value> {
+    let tag = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
+    let rare = format!("zq{tag}rare");
+    let common = format!("zq{tag}common");
+    let (r, c1, c2, c3) = (card("rr"), card("rc"), card("rc"), card("rc"));
+    a.put_index(&r, "Rare", &format!("notes about {rare} things"), &[])
+        .await?;
+    for (id, t) in [(&c1, "One"), (&c2, "Two"), (&c3, "Three")] {
+        a.put_index(id, t, &format!("notes about {common} things"), &[])
+            .await?;
+    }
+    let text = format!("a paragraph that mentions {common} and also {rare} in passing");
+    let lag = eventually(Duration::from_secs(60), || async {
+        Ok(b.related(&text, "", 10).await?.len() >= 4)
+    })
+    .await
+    .context("related never saw indexed cards")?;
+    let all = b.related(&text, "", 10).await?;
+    ensure!(
+        all.first().map(|x| &x.id) == Some(&r),
+        "rare-word card not first: {all:?}"
+    );
+    ensure!(
+        all.windows(2).all(|w| w[0].score >= w[1].score),
+        "not best-first: {all:?}"
+    );
+    ensure!(
+        all[0].score > all[1].score,
+        "rare word did not outscore common: {all:?}"
+    );
+    // OR: a card matching only one of the words is still returned.
+    for id in [&r, &c1, &c2, &c3] {
+        ensure!(all.iter().any(|x| &x.id == id), "{id} missing: {all:?}");
+    }
+    // Exclusion.
+    let ex = b.related(&text, &r, 10).await?;
+    ensure!(
+        ex.iter().all(|x| x.id != r),
+        "excluded card returned: {ex:?}"
+    );
+    ensure!(
+        ex.iter().any(|x| x.id == c1),
+        "exclusion dropped other cards"
+    );
+    // Limit: a prefix of the full ordering.
+    let one = b.related(&text, "", 1).await?;
+    ensure!(one.len() == 1 && one[0].id == r, "limit=1 gave {one:?}");
+    ensure!(b.related(&text, "", 2).await?.len() == 2, "limit=2");
+    ensure!(b.related(&text, "", 0).await?.is_empty(), "limit=0");
+    // Nothing usable in the query (empty, short words, stopwords only): nothing, not everything.
+    for q in [
+        "",
+        "   ",
+        "a to of",
+        "the and that with this",
+        "!!! ??? ...",
+    ] {
+        let got = b.related(q, "", 10).await?;
+        ensure!(got.is_empty(), "query {q:?} related to {got:?}");
+    }
+    Ok(json!({"index_to_related_ms": lag.as_millis()}))
+}
+
 async fn feed(a: &S, b: &S) -> Result<Value> {
     let mut sub = b.subscribe().await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -375,6 +440,7 @@ pub async fn run(a: S, b: S, c: S) -> Value {
     t!("crdt_concurrent_merge", crdt_merge(&a, &b, &c));
     t!("compact_with_concurrent_write", compact(&a, &b));
     t!("search_and_backlinks", search_and_links(&a, &b));
+    t!("related_ranked_or_search", related(&a, &b));
     t!("list_all_empty_query", list_all(&a, &b));
     t!("change_feed_and_read_after_notify", feed(&a, &b));
     t!("list_cards_paging", list_cards(&a, &b));

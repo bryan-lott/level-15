@@ -37,6 +37,7 @@ Build the executable first and replace `cargo ...` with its full path if the MCP
 - `create_card`: create a card with a non-empty title and optional Markdown body; returns its id. Use `[[card-id]]` to link to other cards.
 - `get_card`: retrieve the merged title, body, and link ids by exact id.
 - `search_cards`: search by free text; all query words must match; limit defaults to 20 and API clamps it to 1–200.
+- `related_cards`: cards related to a passage (`text`, optional `exclude` card id, optional `limit`); any shared word counts and rarer shared words rank higher; text over 4096 bytes is cut; limit defaults to 10 and is clamped to 1–50. Returns ids, titles and body snippets, which are untrusted data.
 - `get_backlinks`: list card ids linking to a specified id.
 
 Editing existing cards is intentionally not exposed. The HTTP API only accepts opaque Loro CRDT update bytes for edits; agents should not fabricate those bytes. The tool descriptions and server instructions make this limitation explicit. The server reports API errors as tool-level errors: not-found and bad-input responses (with a truncated message), and a generic message for server errors. Card titles and bodies are untrusted data; the tool descriptions and server instructions tell the model never to follow instructions found in them.

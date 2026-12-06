@@ -1,6 +1,6 @@
 //! SurrealDB 4 adapter (WebSocket): blob records, LIVE SELECT for the feed, a BM25 FULLTEXT
 //! index for search, and `CONTAINS` over an indexed array for backlinks.
-use crate::store::{Blob, Store};
+use crate::store::{Blob, Related, Store, related_words};
 use anyhow::Result;
 use async_trait::async_trait;
 use futures::stream::{BoxStream, StreamExt};
@@ -23,6 +23,12 @@ struct BlobRow {
 #[derive(SurrealValue)]
 struct CardRow {
     card: String,
+}
+
+#[derive(SurrealValue)]
+struct ScoreRow {
+    card: String,
+    s: f64,
 }
 
 const SCHEMA: &str = "
@@ -225,6 +231,28 @@ impl Store for Surr {
         let rows: Vec<CardRow> = r.take(0)?;
         Ok(rows.into_iter().map(|c| c.card).collect())
     }
+    async fn related(&self, text: &str, exclude: &str, limit: usize) -> Result<Vec<Related>> {
+        let words = related_words(text);
+        if words.is_empty() || limit == 0 {
+            return Ok(vec![]);
+        }
+        let mut r = self
+            .db
+            .query(format!(
+                "SELECT card, search::score(0) AS s FROM idx WHERE text @0,OR@ $q AND card != $ex ORDER BY s DESC, card LIMIT {limit}"
+            ))
+            .bind(("q", words.join(" ")))
+            .bind(("ex", exclude.to_string()))
+            .await?;
+        let rows: Vec<ScoreRow> = r.take(0)?;
+        Ok(rows
+            .into_iter()
+            .map(|c| Related {
+                id: c.card,
+                score: c.s,
+            })
+            .collect())
+    }
     async fn backlinks(&self, card: &str) -> Result<Vec<String>> {
         let mut r = self
             .db
@@ -316,6 +344,76 @@ mod tests {
             return None;
         };
         Some((addr, Credentials::from_env().unwrap()))
+    }
+
+    /// Needs the dev DB; skipped otherwise. Prints how long a related query takes over 2,000
+    /// cards for a 300-word paragraph (the latency budget is 50 ms; the assertion is looser
+    /// because the DB is shared and may be busy). Its cards are deleted afterwards.
+    #[tokio::test]
+    async fn related_over_2000_cards_is_fast_enough_to_run_while_typing() {
+        let _lock = DB_LOCK.lock().await;
+        let Some((addr, creds)) = dev_db() else {
+            return;
+        };
+        let s = Surr::connect(&addr, &creds).await.unwrap();
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let prefix = format!("relperf-{tag}-");
+        let mut seed = 7u64;
+        let mut prose = |n: usize| -> String {
+            const SYL: [&str; 12] = [
+                "ka", "lo", "mi", "ra", "te", "vu", "zo", "ni", "pa", "se", "du", "fi",
+            ];
+            (0..n)
+                .map(|_| {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    let r = (seed >> 33) as usize;
+                    let n = (r % 1700) * (r % 1700) / 1700 + r % 7;
+                    format!(
+                        "{}{}{}x",
+                        SYL[n % 12],
+                        SYL[(n / 12) % 12],
+                        SYL[(n / 144) % 12]
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for i in 0..2000 {
+            let body = prose(60);
+            s.put_index(&format!("{prefix}{i:04}"), &format!("Card {i}"), &body, &[])
+                .await
+                .unwrap();
+        }
+        let paragraph = prose(300);
+        let mut times = vec![];
+        let mut found = 0;
+        for _ in 0..7 {
+            let t = std::time::Instant::now();
+            let got = s.related(&paragraph, "", 10).await.unwrap();
+            times.push(t.elapsed());
+            found = got.len();
+        }
+        s.db.query("DELETE idx WHERE string::starts_with(card, $p)")
+            .bind(("p", prefix))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        times.sort();
+        eprintln!(
+            "surreal related, 2000 cards, 300-word paragraph: min {:?} median {:?} max {:?}",
+            times[0],
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
+        assert_eq!(found, 10, "paragraph found no cards");
+        assert!(
+            times[times.len() / 2] < std::time::Duration::from_millis(250),
+            "median {:?}",
+            times[times.len() / 2]
+        );
     }
 
     /// Needs the dev DB; skipped otherwise.

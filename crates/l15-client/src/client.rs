@@ -48,6 +48,17 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct RelatedHit {
+    pub id: String,
+    pub title: String,
+    /// About 160 characters of the card body around the first word shared with the query.
+    pub snippet: String,
+    /// Relevance, higher is closer. Comparable only within one response (the first hit has the
+    /// highest score); not normalised across queries.
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct CardView {
     pub id: String,
     pub title: String,
@@ -234,6 +245,25 @@ impl Client {
         let rb = self
             .req(reqwest::Method::GET, self.url(&["search"])?)
             .query(&[("q", q), ("limit", &limit.to_string())]);
+        Self::read_json(Self::send(rb).await?).await
+    }
+
+    /// `GET /related?text=..&exclude=..&limit=..`: cards that connect to `text`, best first.
+    /// `exclude` is a card id to leave out (usually the one being edited); `""` excludes none.
+    /// The server rejects `text` over 4 KiB and clamps `limit` to 1..=50.
+    pub async fn related(
+        &self,
+        text: &str,
+        exclude: &str,
+        limit: usize,
+    ) -> Result<Vec<RelatedHit>, Error> {
+        let rb = self
+            .req(reqwest::Method::GET, self.url(&["related"])?)
+            .query(&[
+                ("text", text),
+                ("exclude", exclude),
+                ("limit", &limit.to_string()),
+            ]);
         Self::read_json(Self::send(rb).await?).await
     }
 

@@ -69,6 +69,36 @@ async fn backlinks_and_search() {
 }
 
 #[tokio::test]
+async fn related_finds_cards_sharing_words_and_honors_exclude_and_limit() {
+    let (url, _) = serve().await;
+    let c = Client::new(&url);
+    let me = c.create("Draft", "quasar & nebula & pulsar").await.unwrap();
+    let a = c
+        .create("Stars", "a bright quasar and a nebula")
+        .await
+        .unwrap();
+    let b = c.create("Dust", "just a nebula").await.unwrap();
+    c.create("Cooking", "bread and butter").await.unwrap();
+    let text = "thinking about a quasar & nebula today (50% done; ünïcode?)";
+    let hits = c.related(text, &me, 10).await.unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, [a.as_str(), b.as_str()]);
+    assert_eq!(
+        (hits[0].title.as_str(), hits[0].snippet.as_str()),
+        ("Stars", "a bright quasar and a nebula")
+    );
+    assert!(
+        hits[0].score > hits[1].score && hits[1].score > 0.0,
+        "{hits:?}"
+    );
+    assert_eq!(c.related(text, "", 10).await.unwrap().len(), 3);
+    assert_eq!(c.related(text, "", 1).await.unwrap().len(), 1);
+    assert!(c.related("", "", 10).await.unwrap().is_empty());
+    // The server's 4 KiB cap comes back as an error, not a panic or an empty list.
+    assert!(c.related(&"word ".repeat(1000), "", 10).await.is_err());
+}
+
+#[tokio::test]
 async fn writes_are_attributed_by_the_server() {
     let (url, store) = serve().await;
     let c = Client::new(&url);
