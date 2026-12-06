@@ -3219,6 +3219,7 @@ dependencies = [
  "l15-store",
  "pulldown-cmark",
  "serde",
+ "serde_json",
  "tokio",
  "webbrowser",
 ]
@@ -3270,6 +3271,16 @@ dependencies = [
  "l15-core",
  "l15-store",
  "ratatui",
+ "tokio",
+]
+
+[[package]]
+name = "l15-uitest"
+version = "0.1.0"
+dependencies = [
+ "l15-client",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

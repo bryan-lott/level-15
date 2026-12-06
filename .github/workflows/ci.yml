@@ -60,3 +60,22 @@ jobs:
         with:
           name: mutants-out
           path: mutants.out
+
+  uitest:
+    # Click tests: the real window under a private Xvfb, driven by real X11 input.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: System libraries and X tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev xvfb xdotool imagemagick
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: UI tests
+        run: scripts/uitest.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: uitest-failures
+          path: target/uitest-failures

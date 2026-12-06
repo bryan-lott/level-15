@@ -55,6 +55,16 @@ const INSTALL_JS: &str = r#"
     };
     document.addEventListener('click', link, true);
     document.addEventListener('auxclick', link, true);
+    // Shortcuts. On the document, not on a component: with nothing focused (after a click on
+    // the list, or at start) key events go to <body>, which is outside every component. The
+    // letters must match `state::App::key`, which decides what they do; they are listed here
+    // because `preventDefault` has to happen before the event reaches Rust.
+    document.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !/^[ns]$/i.test(e.key)) return;
+      e.preventDefault();
+      dioxus.send({ k: 'key', key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey,
+                    meta: e.metaKey });
+    }, true);
   }
 "#;
 
@@ -73,6 +83,14 @@ enum Dom {
     },
     #[serde(rename = "link")]
     Link { href: String },
+    #[serde(rename = "key")]
+    Key {
+        key: String,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    },
 }
 
 /// Reads the textarea: [epoch, input events so far, value, selection start and end (UTF-16),
@@ -307,21 +325,20 @@ async fn forward_dom(ui: Coroutine<Msg>) {
                 sel: Some((s, e)),
             },
             Dom::Link { href } => Msg::Link(href),
+            Dom::Key {
+                key,
+                ctrl,
+                alt,
+                shift,
+                meta,
+            } => Msg::Key(KeyInput {
+                key,
+                ctrl,
+                alt,
+                shift,
+                meta,
+            }),
         });
-    }
-}
-
-fn key_input(e: &KeyboardEvent) -> KeyInput {
-    let m = e.modifiers();
-    KeyInput {
-        key: match e.key() {
-            Key::Character(c) => c,
-            other => other.to_string(),
-        },
-        ctrl: m.contains(Modifiers::CONTROL),
-        alt: m.contains(Modifiers::ALT),
-        shift: m.contains(Modifiers::SHIFT),
-        meta: m.contains(Modifiers::META),
     }
 }
 
@@ -339,6 +356,8 @@ fn Root() -> Element {
         }
     });
     use_future(move || forward_dom(ui));
+    #[cfg(feature = "uitest")]
+    use_future(move || crate::uitest::run(view));
     use_wry_event_handler(move |event, _| {
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
@@ -364,25 +383,25 @@ fn Root() -> Element {
     rsx! {
         div {
             class: "app",
-            onkeydown: move |e| {
-                let k = key_input(&e);
-                if !view.read().key(&k).is_empty() {
-                    e.prevent_default();
-                    ui.send(Msg::Key(k));
-                }
-            },
             div { class: "side",
                 div { class: "top",
                     input {
+                        "data-test": "search",
                         placeholder: "search",
                         oninput: move |e| ui.send(Msg::Query(e.value())),
                     }
-                    button { onclick: move |_| ui.send(Msg::New), "+ new" }
+                    button {
+                        "data-test": "new",
+                        onclick: move |_| ui.send(Msg::New),
+                        "+ new"
+                    }
                 }
                 div { class: "list",
                     for hit in st.list.hits.iter() {
                         div {
                             key: "{hit.id}",
+                            "data-test": "hit",
+                            "data-id": "{hit.id}",
                             class: if open_id.as_deref() == Some(hit.id.as_str()) { "sel" },
                             onclick: {
                                 let id = hit.id.clone();
@@ -402,6 +421,7 @@ fn Root() -> Element {
                             input {
                                 key: "{g}",
                                 class: "title",
+                                "data-test": "title",
                                 initial_value: "{st.title_seed}",
                                 onmounted: move |e| {
                                     if focus_title {
@@ -417,6 +437,7 @@ fn Root() -> Element {
                         }
                         textarea {
                             id: "ta",
+                            "data-test": "body",
                             "data-epoch": "{epoch}",
                             spellcheck: false,
                             initial_value: "{st.body_seed}",
@@ -443,7 +464,7 @@ fn Root() -> Element {
             } else {
                 div { class: "empty", "Pick a card, or press Ctrl-N for a new one." }
             }
-            div { class: "status", "{st.status}" }
+            div { class: "status", "data-test": "status", "{st.status}" }
         }
     }
 }

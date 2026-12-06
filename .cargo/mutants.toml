@@ -9,6 +9,8 @@ exclude_globs = [
   "crates/l15-desktop/src/app.rs",
   "crates/l15-desktop/src/main.rs",
   "crates/l15-desktop/src/selftest.rs",
+  "crates/l15-desktop/src/uitest.rs",
+  "crates/l15-uitest/src/lib.rs",
   "crates/l15-mcp/src/main.rs",
 ]
 timeout_multiplier = 3.0

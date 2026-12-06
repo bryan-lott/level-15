@@ -1,0 +1,13 @@
+[package]
+name = "l15-uitest"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+description = "Click tests for l15-desktop: the real window under a private Xvfb, driven by real X11 input (xdotool)."
+
+[dependencies]
+l15-client = { path = "../l15-client" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

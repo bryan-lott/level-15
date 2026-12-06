@@ -2,6 +2,8 @@
 mod app;
 #[cfg(feature = "selftest")]
 mod selftest;
+#[cfg(feature = "uitest")]
+mod uitest;
 
 use l15_desktop::config::{Args, USAGE, parse_args};
 
