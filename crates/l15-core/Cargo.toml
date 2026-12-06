@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 loro = { workspace = true }
 anyhow = { workspace = true }
+pulldown-cmark = { version = "0.13", default-features = false }

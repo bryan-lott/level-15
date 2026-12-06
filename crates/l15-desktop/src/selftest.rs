@@ -80,6 +80,8 @@ pub async fn run(api: String) {
         .create("Selftest", "# Hi\n\nSome text here for the caret.\n")
         .await
         .expect("create");
+    // The card list lives in the search overlay (Ctrl-K).
+    js::<bool>("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', ctrlKey: true, bubbles: true})); dioxus.send(true)").await;
     rec("list_shows_new_card", format!("{}", until("[...document.querySelectorAll('.list div')].some(d => d.textContent === 'Selftest')", 3000).await.is_some()));
     js::<bool>("[...document.querySelectorAll('.list div')].find(d => d.textContent === 'Selftest').click(); dioxus.send(true)").await;
     rec("open_shows_body", format!("{}", until("document.getElementById('ta') && document.getElementById('ta').value.startsWith('# Hi')", 3000).await.is_some()));
@@ -241,6 +243,72 @@ pub async fn run(api: String) {
     let server = client.get(&id).await.expect("get").body;
     rec("server_matches_textarea", format!("{}", local == server));
 
+    // The same typing while the field of cards re-ranks and slides. 40 cards whose words the
+    // typed text keeps naming, so the nearest cards change every few hundred milliseconds; the
+    // page counts the transitions that start and the animation frames it gets.
+    for i in 0..40 {
+        client
+            .create(
+                &format!("Topic {i}"),
+                &format!("topic{i} is about some things"),
+            )
+            .await
+            .expect("create topic");
+    }
+    sleep(Duration::from_millis(600)).await;
+    js::<bool>("window.__tr = 0; document.addEventListener('transitionstart', (e) => { if (e.target.classList && e.target.classList.contains('card') && e.propertyName === 'transform') window.__tr++; }, true); window.__fr = []; const f = (t) => { window.__fr.push(t); requestAnimationFrame(f); }; requestAnimationFrame(f); dioxus.send(true)").await;
+    js::<bool>("const t = document.getElementById('ta'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); dioxus.send(true)").await;
+    let text: String = (0..14)
+        .map(|i| format!("-topic{}", (i * 7 + 3) % 40))
+        .collect::<Vec<_>>()
+        .join("");
+    let mut lat = vec![];
+    for ch in text.chars() {
+        let before =
+            js::<i64>("dioxus.send(document.getElementById('pv').textContent.length)").await;
+        let t0 = Instant::now();
+        let r = js::<String>(&format!("try {{ const t = document.getElementById('ta'); t.setRangeText('{ch}', t.selectionStart, t.selectionEnd, 'end'); t.dispatchEvent(new InputEvent('input', {{bubbles: true, inputType: 'insertText', data: '{ch}'}})); await new Promise(r => setTimeout(r, 0)); dioxus.send('ok'); }} catch (e) {{ dioxus.send('ERR ' + e); }}")).await;
+        assert_eq!(r, "ok");
+        until(
+            &format!("document.getElementById('pv').textContent.length > {before}"),
+            2000,
+        )
+        .await;
+        lat.push(t0.elapsed().as_secs_f64() * 1e3);
+        // A typist's pace, not a burst: the field gets its turn between keystrokes.
+        sleep(Duration::from_millis(30)).await;
+    }
+    sleep(Duration::from_millis(900)).await; // let the last re-rank slide
+    lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    rec("field_animating_keystrokes", format!("{}", lat.len()));
+    rec(
+        "field_animating_keystroke_to_preview_ms_p50",
+        format!("{:.0}", lat[lat.len() / 2]),
+    );
+    rec(
+        "field_animating_keystroke_to_preview_ms_p95",
+        format!("{:.0}", lat[lat.len() * 95 / 100]),
+    );
+    rec(
+        "field_card_transitions_started",
+        format!("{}", js::<i64>("dioxus.send(window.__tr)").await),
+    );
+    let frames = js::<Vec<f64>>("dioxus.send(window.__fr)").await;
+    let gaps: Vec<f64> = frames.windows(2).map(|w| w[1] - w[0]).collect();
+    if let (Some(first), Some(last)) = (frames.first(), frames.last()) {
+        rec(
+            "page_frames_per_second_during_typing_and_slides",
+            format!(
+                "{:.1}",
+                (frames.len() as f64 - 1.0) / ((last - first) / 1e3)
+            ),
+        );
+        rec(
+            "page_frame_gap_worst_ms",
+            format!("{:.0}", gaps.iter().cloned().fold(0.0, f64::max)),
+        );
+    }
+
     // Title typing.
     js::<bool>("const t = document.querySelector('input.title'); t.value = 'Renamed'; t.dispatchEvent(new InputEvent('input', {bubbles: true})); await new Promise(r => setTimeout(r, 0)); dioxus.send(true)").await;
     sleep(Duration::from_millis(900)).await;
@@ -248,6 +316,7 @@ pub async fn run(api: String) {
         "title_pushed",
         format!("{}", client.get(&id).await.expect("get").title == "Renamed"),
     );
+    js::<bool>("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', ctrlKey: true, bubbles: true})); dioxus.send(true)").await;
     rec("list_shows_rename", format!("{}", until("[...document.querySelectorAll('.list div')].some(d => d.textContent === 'Renamed')", 3000).await.is_some()));
 
     // Ctrl-N: a new card, with the title field focused.

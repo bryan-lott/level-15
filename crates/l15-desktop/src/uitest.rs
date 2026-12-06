@@ -16,7 +16,7 @@ const SNAPSHOT_JS: &str = r#"
   const els = [...document.querySelectorAll('[data-test]')].map((e) => {
     const r = e.getBoundingClientRect();
     return { test: e.dataset.test, id: e.dataset.id || null, text: e.textContent,
-             x: r.x, y: r.y, w: r.width, h: r.height };
+             attrs: { ...e.dataset }, x: r.x, y: r.y, w: r.width, h: r.height };
   });
   const ta = q('#ta');
   const ti = q('[data-test=title]');
@@ -31,22 +31,45 @@ const SNAPSHOT_JS: &str = r#"
   });
 "#;
 
+/// Records the time of every animation frame the page gets (the last 20000), for `frames`.
+const FRAMES_JS: &str = r#"
+  if (!window.__fr) {
+    window.__fr = [];
+    const f = (t) => { window.__fr.push(t); if (window.__fr.length > 20000) window.__fr.shift(); requestAnimationFrame(f); };
+    requestAnimationFrame(f);
+  }
+  dioxus.send(true);
+"#;
+const TAKE_FRAMES_JS: &str = "dioxus.send(window.__fr ? window.__fr.splice(0) : []);";
+
 /// Poll the page; write the file whenever the snapshot differs from the last one written.
 pub async fn run(view: Signal<State>) {
     let Some(path) = std::env::var_os("L15_UITEST_STATE").map(std::path::PathBuf::from) else {
         return;
     };
     let tmp = path.with_extension("tmp");
+    let frames_req = path.with_extension("frames-req");
+    let frames_out = path.with_extension("frames");
+    let _ = call::<bool>(FRAMES_JS).await;
     let mut last = String::new();
     let mut n = 0u64;
     loop {
         tokio::time::sleep(Duration::from_millis(25)).await;
+        if std::fs::remove_file(&frames_req).is_ok()
+            && let Some(f) = call::<Vec<f64>>(TAKE_FRAMES_JS).await
+        {
+            let tmp = frames_out.with_extension("frames-tmp");
+            if std::fs::write(&tmp, serde_json::to_string(&f).unwrap_or_default()).is_ok() {
+                let _ = std::fs::rename(&tmp, &frames_out);
+            }
+        }
         let Some(mut snap) = call::<serde_json::Value>(SNAPSHOT_JS).await else {
             continue;
         };
         {
             let st = view.peek();
             snap["open"] = st.editor.as_ref().map(|e| e.id.clone()).into();
+            snap["query"] = st.list.query.clone().into();
             snap["hits"] = st
                 .list
                 .hits

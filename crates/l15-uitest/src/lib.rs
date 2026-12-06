@@ -1,7 +1,7 @@
 //! Click tests for `l15-desktop`: the real window, a private Xvfb display, real X11 input.
 //!
-//! A [`Harness`] starts three child processes of its own (Xvfb on the first free display from
-//! `:90`, an in-memory `l15-api`, and `l15-desktop` built with `--features uitest`) and kills
+//! A [`Harness`] starts three child processes of its own (Xvfb on a free display it picks itself
+//! with `-displayfd`, an in-memory `l15-api`, and `l15-desktop` built with `--features uitest`) and kills
 //! exactly those on drop, also when the test panics. Keys and clicks are sent with `xdotool`
 //! through the X server's input path (XTEST), so they travel X -> GTK -> WebKit -> DOM like a
 //! user's. What the window shows comes back through the JSON file the app writes when it is
@@ -27,6 +27,10 @@ macro_rules! harness {
         match $crate::Harness::start($name) {
             Ok(h) => Some(h),
             Err($crate::Unavailable(why)) => {
+                // scripts/uitest.sh (and so CI) sets this: a run that tests nothing must fail.
+                if std::env::var_os("L15_UITEST_REQUIRE").is_some() {
+                    panic!("{} cannot run and L15_UITEST_REQUIRE is set: {why}", $name);
+                }
                 eprintln!("SKIPPED {}: {why}", $name);
                 None
             }
@@ -44,10 +48,34 @@ pub struct Element {
     pub test: String,
     pub id: Option<String>,
     pub text: String,
+    /// The element's other `data-*` attributes (`depth`, `slot`, `tier`, `leaving`, ...).
+    #[serde(default)]
+    pub attrs: std::collections::HashMap<String, String>,
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
+}
+
+impl Element {
+    /// A `data-*` attribute (`attr("tier")` is `data-tier`).
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
+    }
+    /// A card in the foreground layer.
+    pub fn front(&self) -> bool {
+        self.attr("tier") == Some("front") && self.attr("leaving") != Some("true")
+    }
+    pub fn depth(&self) -> f64 {
+        self.attr("depth")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(-1.0)
+    }
+    pub fn slot(&self) -> usize {
+        self.attr("slot")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(usize::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +97,9 @@ pub struct State {
     /// Id of the open card.
     pub open: Option<String>,
     pub hits: Vec<Hit>,
+    /// The search query the app has taken in (and listed the hits of).
+    #[serde(default)]
+    pub query: String,
     pub elements: Vec<Element>,
 }
 
@@ -82,6 +113,51 @@ impl State {
             .iter()
             .find(|e| e.test == "hit" && e.text == title)
     }
+    /// The field card for card `id` (present while it is in the field, also while fading out).
+    pub fn card(&self, id: &str) -> Option<&Element> {
+        self.elements
+            .iter()
+            .find(|e| e.test == "card" && e.id.as_deref() == Some(id))
+    }
+    /// Every card in the field.
+    pub fn cards(&self) -> impl Iterator<Item = &Element> {
+        self.elements.iter().filter(|e| e.test == "card")
+    }
+    /// The field itself (its `frozen` and `queued` attributes).
+    pub fn field(&self) -> Option<&Element> {
+        self.element("field")
+    }
+    /// Is the field frozen (the mouse is over it, or the keyboard is in it)?
+    pub fn frozen(&self) -> bool {
+        self.field().and_then(|f| f.attr("frozen")) == Some("true")
+    }
+    /// Is a new ranking waiting for the field to thaw?
+    pub fn queued(&self) -> bool {
+        self.field().and_then(|f| f.attr("queued")) == Some("true")
+    }
+    /// The card with keyboard focus in the field.
+    pub fn focused_card(&self) -> Option<&Element> {
+        self.cards().find(|c| c.attr("focused") == Some("true"))
+    }
+    /// Where every card in the field is, as the field placed it: (id, slot, depth in tenths)
+    /// sorted by id, for comparing two snapshots. A card on its way out does not count. (The
+    /// rectangles in `elements` are where a card is on screen right now, which during a
+    /// transition is somewhere between two places.)
+    pub fn positions(&self) -> Vec<(String, usize, i64)> {
+        let mut v: Vec<_> = self
+            .cards()
+            .filter(|c| c.attr("leaving") != Some("true"))
+            .map(|c| {
+                (
+                    c.id.clone().unwrap_or_default(),
+                    c.slot(),
+                    (c.depth() * 10.0).round() as i64,
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
 }
 
 pub struct Harness {
@@ -93,59 +169,6 @@ pub struct Harness {
     dir: PathBuf,
     /// Spawn order; killed in reverse.
     children: Vec<(&'static str, Child)>,
-    /// Marks our display number as taken for other test processes (see `claim_display`).
-    display_lock: Option<PathBuf>,
-}
-
-/// Is an X server running on display `n`? A server killed with SIGKILL (as `Drop` does) leaves
-/// its socket and lock file behind; those are removed here, so numbers do not run out.
-fn display_in_use(n: u32) -> bool {
-    let socket = format!("/tmp/.X11-unix/X{n}");
-    let lock = format!("/tmp/.X{n}-lock");
-    let lock_owner_alive = fs::read_to_string(&lock)
-        .ok()
-        .and_then(|t| t.trim().parse::<u32>().ok())
-        .is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
-    let listening = std::os::unix::net::UnixStream::connect(&socket).is_ok();
-    if lock_owner_alive || listening {
-        return true;
-    }
-    let _ = fs::remove_file(&socket);
-    let _ = fs::remove_file(&lock);
-    false
-}
-
-/// Reserve display `n` among concurrent test processes: two of them could otherwise both see
-/// `:n` free and both start an Xvfb there, and one would then drive the other's. The lock file
-/// holds the owner's pid; one whose owner is gone is stale and taken over.
-fn claim_display(n: u32) -> bool {
-    let lock = PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock"));
-    for _ in 0..2 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
-            Ok(mut f) => {
-                use std::io::Write;
-                let _ = write!(f, "{}", std::process::id());
-                return true;
-            }
-            Err(_) => {
-                let owner = fs::read_to_string(&lock).unwrap_or_default();
-                let alive = owner
-                    .trim()
-                    .parse::<u32>()
-                    .map(|p| Path::new(&format!("/proc/{p}")).exists())
-                    .unwrap_or(true);
-                if alive {
-                    return false;
-                }
-                let _ = fs::remove_file(&lock);
-            }
-        }
-    }
-    false
 }
 
 fn workspace_root() -> PathBuf {
@@ -184,6 +207,22 @@ fn die_with_parent(cmd: &mut Command) {
             Ok(())
         });
     }
+}
+
+/// `text` split into pieces of at most [`TYPE_CHUNK`] characters, on character boundaries.
+const TYPE_CHUNK: usize = 100;
+fn type_chunks(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let cut = rest
+            .char_indices()
+            .nth(TYPE_CHUNK)
+            .map_or(rest.len(), |(i, _)| i);
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    out
 }
 
 /// The first complete (newline-terminated) line of `text` containing `needle`. A line without
@@ -235,12 +274,43 @@ impl Harness {
             state_file: dir.join("state.json"),
             dir,
             children: vec![],
-            display_lock: None,
         };
         // `h` owns the children from here on: an early return or panic kills them (Drop).
-        h.start_xvfb()?;
-        h.start_api(&api_bin)?;
-        h.start_app(&app_bin)?;
+        // Past this point the tools exist, so a failure is a bug (in the app or the harness),
+        // never a reason to skip: a crashed app must not pass as SKIPPED.
+        let fail = |h: &Harness, e: Unavailable| -> ! {
+            let keep = workspace_root()
+                .join("target/uitest-failures")
+                .join(&h.name);
+            let _ = fs::create_dir_all(&keep);
+            for f in ["xvfb.log", "api.log", "app.log"] {
+                let _ = fs::copy(h.dir.join(f), keep.join(f));
+            }
+            // Was the display still there when the app gave up? (Tells an X problem from an app one.)
+            let xvfb_alive = h
+                .children
+                .iter()
+                .find(|(w, _)| *w == "xvfb")
+                .map(|(_, c)| Path::new(&format!("/proc/{}", c.id())).exists());
+            panic!(
+                "{} failed to start: {} (display {}: answers={}, xvfb alive={:?}; logs: {})",
+                h.name,
+                e.0,
+                h.display,
+                h.display_answers(),
+                xvfb_alive,
+                keep.display()
+            )
+        };
+        if let Err(e) = h.start_xvfb() {
+            fail(&h, e)
+        }
+        if let Err(e) = h.start_api(&api_bin) {
+            fail(&h, e)
+        }
+        if let Err(e) = h.start_app(&app_bin) {
+            fail(&h, e)
+        }
         Ok(h)
     }
 
@@ -258,49 +328,88 @@ impl Harness {
         Ok(self.children.len() - 1)
     }
 
+    /// Start a private Xvfb. `-displayfd` makes the X server itself pick a free display number
+    /// (it takes the display's lock file atomically, so concurrent tests can't collide) and
+    /// write it to a pipe we hand it.
     fn start_xvfb(&mut self) -> Result<(), Unavailable> {
-        for n in 90..190 {
-            if display_in_use(n) || !claim_display(n) {
-                continue;
-            }
-            self.display_lock = Some(PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock")));
-            let mut cmd = Command::new("Xvfb");
-            cmd.args([
-                &format!(":{n}"),
-                "-screen",
-                "0",
-                "1280x800x24",
-                "-nolisten",
-                "tcp",
-            ]);
-            let i = self.spawn("xvfb", cmd)?;
-            let t0 = Instant::now();
-            while t0.elapsed() < Duration::from_secs(5) {
-                // Another test file may have taken the number a moment before us: then our
-                // Xvfb exits and we try the next one.
-                if self.children[i].1.try_wait().ok().flatten().is_some() {
+        let mut fds = [0i32; 2];
+        // SAFETY: pipe2 fills `fds` with two new descriptors. No O_CLOEXEC: the write end must
+        // survive exec into Xvfb.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), 0) } != 0 {
+            return Err(Unavailable(format!(
+                "pipe: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let (rd, wr) = (fds[0], fds[1]);
+        let mut cmd = Command::new("Xvfb");
+        cmd.args([
+            "-displayfd",
+            &wr.to_string(),
+            "-screen",
+            "0",
+            "1280x800x24",
+            "-nolisten",
+            "tcp",
+        ]);
+        let spawned = self.spawn("xvfb", cmd);
+        // SAFETY: `wr` is ours and no longer needed here; `rd` becomes an owned File below.
+        unsafe { libc::close(wr) };
+        let mut reader = {
+            use std::os::fd::FromRawFd;
+            // SAFETY: `rd` is a valid descriptor we own, handed over exactly once.
+            unsafe { fs::File::from_raw_fd(rd) }
+        };
+        let i = spawned.unwrap_or_else(|e| panic!("Xvfb: {}", e.0));
+        // Read the display number on a helper thread, so a silent Xvfb can't hang the test.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 16];
+            let mut got = Vec::new();
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
                     break;
                 }
-                let up = Command::new("xdotool")
-                    .arg("getdisplaygeometry")
-                    .env("DISPLAY", format!(":{n}"))
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                if up {
-                    self.display = format!(":{n}");
-                    return Ok(());
+                got.extend_from_slice(&buf[..n]);
+                if got.contains(&b'\n') {
+                    break;
                 }
-                std::thread::sleep(Duration::from_millis(20));
             }
-            let (_, mut c) = self.children.remove(i);
-            let _ = c.kill();
-            let _ = c.wait();
-            if let Some(l) = self.display_lock.take() {
-                let _ = fs::remove_file(l);
+            let _ = tx.send(String::from_utf8_lossy(&got).trim().to_string());
+        });
+        let n = rx
+            .recv_timeout(TIMEOUT)
+            .ok()
+            .filter(|n| n.parse::<u32>().is_ok())
+            .unwrap_or_else(|| {
+                let log = fs::read_to_string(self.dir.join("xvfb.log")).unwrap_or_default();
+                let _ = self.children[i].1.try_wait();
+                panic!("Xvfb reported no display number: {log}")
+            });
+        self.display = format!(":{n}");
+        // A reported number doesn't prove the server answers yet: wait until a client gets in.
+        let t0 = Instant::now();
+        while !self.display_answers() {
+            if self.children[i].1.try_wait().ok().flatten().is_some() || t0.elapsed() > TIMEOUT {
+                return Err(Unavailable(format!(
+                    "Xvfb on {} never answered",
+                    self.display
+                )));
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        Err(Unavailable("no Xvfb could be started on :90..:189".into()))
+        Ok(())
+    }
+
+    /// Does our display accept a client connection right now?
+    fn display_answers(&self) -> bool {
+        Command::new("timeout")
+            .args(["5", "xdotool", "getdisplaygeometry"])
+            .env("DISPLAY", &self.display)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     fn start_api(&mut self, bin: &Path) -> Result<(), Unavailable> {
@@ -447,9 +556,12 @@ impl Harness {
         self.xdotool(&["key", "--clearmodifiers", chord]);
     }
 
-    /// Type text with real key events.
+    /// Type text with real key events. Long text goes in chunks, so no single xdotool call
+    /// comes near the 10 s limit on each call (648 characters at 12 ms each is ~8 s).
     pub fn type_text(&self, text: &str) {
-        self.xdotool(&["type", "--clearmodifiers", "--delay", "12", "--", text]);
+        for chunk in type_chunks(text) {
+            self.xdotool(&["type", "--clearmodifiers", "--delay", "12", "--", chunk]);
+        }
     }
 
     /// Click the centre of the first element with this `data-test` id.
@@ -472,9 +584,143 @@ impl Harness {
         self.click_at(&e);
     }
 
-    fn click_at(&self, e: &Element) {
-        // The window has no decorations (no window manager), so viewport pixels plus the
-        // window's origin are screen pixels.
+    /// Open the search overlay with Ctrl-K and wait for it.
+    pub fn open_search(&self) {
+        self.key("ctrl+k");
+        self.wait_for("the search overlay", |s| s.element("search").is_some());
+        self.wait_for("the search box focused", |s| {
+            s.focus.as_deref() == Some("search")
+        });
+    }
+
+    /// Open the card titled `title` from the search overlay, with the mouse.
+    pub fn open_card_by_title(&self, title: &str) {
+        self.open_search();
+        // Narrow the list to it (the overlay scrolls, and a row below the fold cannot be clicked).
+        self.type_text(title);
+        // Typing is done when the app has taken the whole query in and the list shows its hits.
+        let t0 = Instant::now();
+        loop {
+            let s = self.wait_for(&format!("{title:?} listed in the overlay"), |s| {
+                s.hit(title).is_some()
+            });
+            let rows = s.elements.iter().filter(|e| e.test == "hit").count();
+            if s.query == title && rows == s.hits.len() {
+                break;
+            }
+            assert!(
+                t0.elapsed() < TIMEOUT,
+                "the app never took the query {title:?} in (has {:?})",
+                s.query
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.settle();
+        self.click_hit(title);
+    }
+
+    /// Wait until nothing on the page has moved for a quarter of a second (animations done).
+    pub fn settle(&self) -> State {
+        let t0 = Instant::now();
+        let mut last = (u64::MAX, Instant::now());
+        while t0.elapsed() < TIMEOUT {
+            if let Some(s) = self.state() {
+                if s.n != last.0 {
+                    last = (s.n, Instant::now());
+                } else if last.1.elapsed() >= Duration::from_millis(250) {
+                    return s;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the page never settled within {TIMEOUT:?}");
+    }
+
+    /// Click the element with this `data-test` id and card id (a card, its link control). The
+    /// element is looked up until it has stood still for a moment: a click on something that is
+    /// still sliding lands where it was, not where it is going.
+    pub fn click_for(&self, test: &str, id: &str) {
+        let find = || {
+            self.state().and_then(|s| {
+                s.elements
+                    .iter()
+                    .find(|e| e.test == test && e.id.as_deref() == Some(id))
+                    .cloned()
+            })
+        };
+        let t0 = Instant::now();
+        loop {
+            let a = find();
+            std::thread::sleep(Duration::from_millis(120));
+            let b = find();
+            if let (Some(a), Some(b)) = (a, b)
+                && (a.x - b.x).abs() < 0.5
+                && (a.y - b.y).abs() < 0.5
+            {
+                return self.click_at(&b);
+            }
+            assert!(t0.elapsed() < TIMEOUT, "no steady {test} for {id} to click");
+        }
+    }
+
+    /// Click the field card for card `id`.
+    pub fn click_card(&self, id: &str) {
+        self.click_for("card", id);
+    }
+
+    /// Put the mouse over the centre of an element, without clicking.
+    pub fn hover(&self, e: &Element) {
+        let (x, y) = self.centre(e);
+        self.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+    }
+
+    /// Put the mouse over the card for `id` (once it has stood still: see `click_for`).
+    pub fn hover_card(&self, id: &str) {
+        let t0 = Instant::now();
+        loop {
+            let find = || self.state().and_then(|s| s.card(id).cloned());
+            let a = find();
+            std::thread::sleep(Duration::from_millis(120));
+            let b = find();
+            if let (Some(a), Some(b)) = (a, b)
+                && (a.x - b.x).abs() < 0.5
+                && (a.y - b.y).abs() < 0.5
+            {
+                return self.hover(&b);
+            }
+            assert!(t0.elapsed() < TIMEOUT, "no steady card {id} to hover");
+        }
+    }
+
+    /// Move the mouse onto the editor (away from the field).
+    pub fn hover_editor(&self) {
+        let s = self.state().expect("no snapshot yet");
+        let e = s.element("body").expect("no editor").clone();
+        self.hover(&e);
+    }
+
+    /// Ask the page for the animation-frame timestamps (ms) since the last call.
+    pub fn frames(&self) -> Vec<f64> {
+        let req = self.state_file.with_extension("frames-req");
+        let out = self.state_file.with_extension("frames");
+        let _ = fs::remove_file(&out);
+        fs::write(&req, "").expect("frames request");
+        let t0 = Instant::now();
+        while t0.elapsed() < TIMEOUT {
+            if let Some(v) = fs::read_to_string(&out)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+            {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the page never answered the frame request");
+    }
+
+    /// Screen coordinates of the centre of `e`. The window has no decorations (no window
+    /// manager), so viewport pixels plus the window's origin are screen pixels.
+    fn centre(&self, e: &Element) -> (i64, i64) {
         let geo = self.xdotool(&["getwindowgeometry", "--shell", &self.window]);
         let get = |k: &str| -> f64 {
             geo.lines()
@@ -482,18 +728,66 @@ impl Harness {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0)
         };
-        let x = get("X") + e.x + e.w / 2.0;
-        let y = get("Y") + e.y + e.h / 2.0;
-        self.xdotool(&[
-            "mousemove",
-            &format!("{}", x as i64),
-            &format!("{}", y as i64),
-            "click",
-            "1",
-        ]);
+        (
+            (get("X") + e.x + e.w / 2.0) as i64,
+            (get("Y") + e.y + e.h / 2.0) as i64,
+        )
+    }
+
+    pub fn click_at(&self, e: &Element) {
+        self.hover_until_still(e);
+        self.xdotool(&["click", "1"]);
+    }
+
+    /// Ctrl-click the element.
+    pub fn ctrl_click_at(&self, e: &Element) {
+        self.hover_until_still(e);
+        self.xdotool(&["keydown", "ctrl", "click", "1", "keyup", "ctrl"]);
+    }
+
+    /// Move the pointer onto `e` and keep following it until it stops moving under the
+    /// pointer, as a person aiming at it would. Hovering can itself move things: a field card
+    /// lifts and unfolds its body on hover, which shifts its "link" button. Clicking straight
+    /// after the move landed where the button had been.
+    fn hover_until_still(&self, e: &Element) {
+        let find = |s: &State| {
+            s.elements
+                .iter()
+                .find(|x| x.test == e.test && x.id == e.id)
+                .cloned()
+        };
+        let mut target = e.clone();
+        let t0 = Instant::now();
+        loop {
+            let (x, y) = self.centre(&target);
+            self.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+            std::thread::sleep(Duration::from_millis(150));
+            let a = self.state().as_ref().and_then(find);
+            std::thread::sleep(Duration::from_millis(150));
+            let b = self.state().as_ref().and_then(find);
+            if let (Some(a), Some(b)) = (a, b) {
+                let steady = (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
+                let (bx, by) = self.centre(&b);
+                if steady && (bx, by) == (x, y) {
+                    return;
+                }
+                target = b;
+            }
+            assert!(
+                t0.elapsed() < TIMEOUT,
+                "{} {:?} never held still under the pointer",
+                e.test,
+                e.id
+            );
+        }
     }
 
     // ---- failures --------------------------------------------------------------------
+
+    /// Where files for the operator go: `target/uitest-artifacts/<name>`.
+    pub fn artifact(&self, name: &str) -> PathBuf {
+        workspace_root().join("target/uitest-artifacts").join(name)
+    }
 
     /// Save a screenshot of the whole display; returns its path.
     pub fn screenshot(&self, path: &Path) -> bool {
@@ -536,21 +830,26 @@ impl Drop for Harness {
         if std::thread::panicking() && !self.display.is_empty() {
             self.save_failure();
         }
-        // Only our own children, newest first (app, api, Xvfb); never by name.
-        for (_, c) in self.children.iter_mut().rev() {
+        // Only our own children, newest first (app, api, Xvfb); never by name. Xvfb gets
+        // SIGTERM so it removes its own socket and lock file: deleting them ourselves could
+        // delete those of a newer Xvfb that already took the same display number.
+        for (what, c) in self.children.iter_mut().rev() {
+            if *what == "xvfb" {
+                // SAFETY: kill(2) on our own child's pid.
+                unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_secs(3) {
+                    if c.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             let _ = c.kill();
             let _ = c.wait();
         }
         if !std::thread::panicking() {
             let _ = fs::remove_dir_all(&self.dir);
-        }
-        if let Some(l) = self.display_lock.take() {
-            let _ = fs::remove_file(l);
-        }
-        if let Some(n) = self.display.strip_prefix(':') {
-            // Xvfb was killed, not asked to exit, so it left these behind.
-            let _ = fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
-            let _ = fs::remove_file(format!("/tmp/.X{n}-lock"));
         }
     }
 }
@@ -592,6 +891,19 @@ mod tests {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
         assert!(!still, "child {pid} outlived the thread that spawned it");
+    }
+
+    #[test]
+    fn long_text_is_typed_in_chunks_that_keep_every_character() {
+        let text = "é".repeat(250);
+        let chunks = type_chunks(&text);
+        assert_eq!(
+            chunks.iter().map(|c| c.chars().count()).collect::<Vec<_>>(),
+            [100, 100, 50]
+        );
+        assert_eq!(chunks.concat(), text);
+        assert_eq!(type_chunks("hi"), ["hi"]);
+        assert!(type_chunks("").is_empty());
     }
 
     #[test]

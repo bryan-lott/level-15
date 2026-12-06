@@ -81,7 +81,16 @@ pub fn snippet(body: &str, words: &[String]) -> String {
             break;
         }
     }
-    let from = hit.saturating_sub(LEAD_CHARS);
+    let mut from = hit.saturating_sub(LEAD_CHARS);
+    if from > 0 && chars[from - 1] != ' ' {
+        // Landed inside a word (the text has single spaces only): start at the next word, which
+        // is no later than the match; if the match is glued to the word before it (`a-needle`),
+        // at the start of that word instead.
+        from = (from..=hit)
+            .find(|&i| chars[i - 1] == ' ')
+            .or_else(|| (1..from).rev().find(|&i| chars[i - 1] == ' '))
+            .unwrap_or(0);
+    }
     let to = (from + SNIPPET_CHARS).min(chars.len());
     let mut s = String::new();
     if from > 0 {
@@ -113,13 +122,49 @@ mod tests {
 
     #[test]
     fn long_body_is_centred_on_the_first_match() {
-        let body = format!("{} needle {} needle", "a".repeat(100), "b".repeat(300));
+        let body = format!("{}needle {}needle", "aaa ".repeat(30), "bbb ".repeat(80));
         let s = snippet(&body, &w(&["needle"]));
         // 40 chars of lead, then the word, 160 chars in all, a mark on each cut end.
         assert_eq!(s.chars().count(), SNIPPET_CHARS + 2);
-        assert!(s.starts_with(&format!("…{} needle", "a".repeat(39))), "{s}");
+        assert!(
+            s.starts_with(&format!("…{}needle", "aaa ".repeat(10))),
+            "{s}"
+        );
         assert!(s.ends_with('…'));
         assert_eq!(s.matches("needle").count(), 1);
+    }
+
+    #[test]
+    fn a_long_lead_never_starts_in_the_middle_of_a_word() {
+        // Whatever the offset of the match, the cut lands on a word: every snippet's first word
+        // is a whole one.
+        for pad in 0..12 {
+            let words: Vec<String> = (0..40).map(|i| format!("word{i:02}")).collect();
+            let body = format!("{}{} needle tail", "q".repeat(pad), words.join(" "));
+            let s = snippet(&body, &w(&["needle"]));
+            let first = s.trim_start_matches('…').split(' ').next().unwrap();
+            assert!(
+                first.starts_with("word") && first.len() == 6 || first.starts_with('q'),
+                "pad {pad}: {s}"
+            );
+            assert!(s.contains("needle"), "pad {pad}");
+        }
+        let body = format!("{}needle tail", "ab cd ef ".repeat(30));
+        let s = snippet(&body, &w(&["needle"]));
+        let first = s.trim_start_matches('…').split(' ').next().unwrap();
+        assert!(["ab", "cd", "ef"].contains(&first), "{s}");
+    }
+
+    #[test]
+    fn a_match_glued_to_a_long_word_starts_at_that_words_start() {
+        let body = format!("start {}-needle tail", "x".repeat(60));
+        let s = snippet(&body, &w(&["needle"]));
+        assert!(s.starts_with("…xxxx"), "{s}");
+        assert!(s.contains("-needle tail"), "{s}");
+        // With no word break before the match at all, it starts at the beginning of the body.
+        let body = format!("{}-needle tail", "x".repeat(60));
+        let s = snippet(&body, &w(&["needle"]));
+        assert!(s.starts_with("xxxx"), "{s}");
     }
 
     #[test]
@@ -133,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_match_at_the_end_has_no_trailing_mark() {
-        let body = format!("{} needle", "b".repeat(300));
+        let body = format!("{} needle", "bbb ".repeat(75));
         let s = snippet(&body, &w(&["needle"]));
         assert!(s.starts_with('…'));
         assert!(s.ends_with("needle"));
@@ -156,7 +201,7 @@ mod tests {
 
     #[test]
     fn multibyte_text_is_cut_on_char_boundaries() {
-        let body = format!("{} été {}", "é".repeat(100), "日本".repeat(200));
+        let body = format!("{} été {}", "éé ".repeat(40), "日本 ".repeat(100));
         let s = snippet(&body, &w(&["été"]));
         assert!(s.contains("été"));
         assert_eq!(s.chars().count(), SNIPPET_CHARS + 2);

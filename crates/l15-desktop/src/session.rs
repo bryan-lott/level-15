@@ -1,9 +1,10 @@
 //! Glue between `App` state and the API: performs `Cmd`s, debounces pushes, merges remote edits.
 //! Same semantics as the TUI session: a failed push never drops an edit, switching cards and
 //! quitting refuse to leave unpushed edits behind.
-use crate::edit;
+use crate::edit::{self, Edit};
+use crate::field::{self, Query, Scheduler, Update};
 use crate::state::{App, Cmd, Editor, Msg};
-use l15_client::{Change, Client, LiveCard};
+use l15_client::{Change, Client, Error, LiveCard, RelatedHit};
 use std::time::{Duration, Instant};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -57,6 +58,43 @@ enum Fault {
     Title,
     Sync,
     Create,
+    Related,
+}
+
+/// One request for the field of related cards, as `Session::field_take` hands it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRequest {
+    pub seq: u64,
+    pub text: String,
+    /// The open card's id (or empty): it is not its own candidate.
+    pub exclude: String,
+    /// Too few words to match on: ask for the most recent cards instead.
+    pub quiet: bool,
+}
+
+/// Run `req`. A free function owning nothing of the session, so the window can await it next
+/// to its other work instead of in front of it: keystrokes are never held up by it.
+pub async fn field_fetch(client: Client, req: FieldRequest) -> Result<Update, Error> {
+    if !req.quiet {
+        let hits = client
+            .related(&req.text, &req.exclude, field::SLOTS)
+            .await?;
+        return Ok(Update { hits, quiet: false });
+    }
+    // The most recent cards (the list's order for an empty search), minus the open one.
+    let hits = client.search("", field::QUIET_SLOTS + 1).await?;
+    let hits = hits
+        .into_iter()
+        .filter(|h| h.id != req.exclude)
+        .take(field::QUIET_SLOTS)
+        .map(|h| RelatedHit {
+            id: h.id,
+            title: h.title,
+            snippet: String::new(),
+            score: 0.0,
+        })
+        .collect();
+    Ok(Update { hits, quiet: true })
 }
 
 pub struct Session {
@@ -75,6 +113,10 @@ pub struct Session {
     resync_at: Option<Instant>,
     /// The delay after the next failed retry.
     resync_backoff: Duration,
+    /// When to ask for related cards next (see `field.rs`).
+    field_sched: Scheduler,
+    /// What the field was last found to depend on: the open card's id and the query text.
+    field_want: Option<(String, Query)>,
 }
 
 impl Session {
@@ -89,6 +131,106 @@ impl Session {
             fault: None,
             resync_at: None,
             resync_backoff: RESYNC_MIN,
+            field_sched: Scheduler::default(),
+            field_want: None,
+        }
+    }
+
+    /// Note what the field depends on now (the open card, the text around its caret, its
+    /// title); if that changed since the last look, a request becomes due. Opening another card
+    /// also drops the request still out for the old one.
+    pub fn field_sync(&mut self, now: Instant) {
+        let want = match &self.app.editor {
+            Some(ed) => (
+                ed.id.clone(),
+                field::query_text(ed.body(), ed.cursor, &ed.title),
+            ),
+            None => (String::new(), Query::default()),
+        };
+        if self.field_want.as_ref() == Some(&want) {
+            return;
+        }
+        if self
+            .field_want
+            .as_ref()
+            .is_some_and(|(id, _)| *id != want.0)
+        {
+            self.field_sched.invalidate();
+        }
+        self.field_want = Some(want);
+        self.field_sched.touch(now);
+    }
+
+    /// When the window next has to call `field_take` or `field_prune`.
+    pub fn field_deadline(&self) -> Option<Instant> {
+        [self.field_sched.due(), self.app.field.prune_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The request to run now, if one is due and none is out.
+    pub fn field_take(&mut self, now: Instant) -> Option<FieldRequest> {
+        let seq = self.field_sched.start(now)?;
+        let (exclude, q) = self.field_want.clone()?;
+        Some(FieldRequest {
+            seq,
+            quiet: q.quiet(),
+            text: q.text,
+            exclude,
+        })
+    }
+
+    /// The request `seq` the window was running (`Session::field_in_flight` says which one it
+    /// should be running; a different one is dropped, not awaited).
+    pub fn field_in_flight(&self) -> Option<u64> {
+        self.field_sched.in_flight()
+    }
+
+    /// Request `seq` finished. An answer to a request that is no longer wanted is dropped.
+    pub fn field_answer(&mut self, seq: u64, res: Result<Update, Error>, now: Instant) {
+        if !self.field_sched.finish(seq) {
+            return;
+        }
+        match res {
+            Ok(u) => {
+                self.app.field.apply(u, now);
+                self.recovered(Fault::Related);
+            }
+            Err(e) => self.fail(Fault::Related, format!("related cards failed: {e}")),
+        }
+    }
+
+    /// Drop the cards that finished fading out.
+    pub fn field_prune(&mut self, now: Instant) {
+        self.app.field.prune(now);
+    }
+
+    /// Insert `[[id]]` at the caret (not in place of a selection) and show it.
+    fn insert_link(&mut self, id: &str) {
+        let (Some(live), Some(ed)) = (self.live.as_mut(), self.app.editor.as_mut()) else {
+            return;
+        };
+        let text = field::link_text(id);
+        let at = ed.cursor.min(ed.body().chars().count());
+        let shown = ed.body().to_string();
+        let e = edit::rebase_over(
+            &Edit {
+                pos: at,
+                del: 0,
+                ins: text.clone(),
+            },
+            &shown,
+            &live.body(),
+        );
+        let caret = e.pos + text.chars().count();
+        match edit::apply(live, &e) {
+            Ok(()) => {
+                ed.remote(&live.body(), Some(caret));
+                self.push.touch(Instant::now());
+                self.recovered(Fault::Edit);
+            }
+            Err(err) => self.fail(Fault::Edit, format!("edit failed: {err}")),
         }
     }
 
@@ -272,6 +414,7 @@ impl Session {
             }
             // The window opens links itself.
             Cmd::OpenLink(_) => {}
+            Cmd::InsertLink(id) => self.insert_link(&id),
             Cmd::Flush => {
                 self.flush().await;
             }
@@ -404,6 +547,14 @@ impl Session {
     /// or reconnect re-pulls the open card even if no event names it. The backlinks are only
     /// refreshed when the change can alter them.
     pub async fn on_change(&mut self, change: &Change) {
+        // Another card changed (or the feed lost its place): the cards that relate to what is
+        // being written may be different now. The open card's own pushes come back here too,
+        // and change nothing the field has not seen.
+        let open = self.live.as_ref().map(|l| l.id().to_string());
+        match change {
+            Change::CardChanged(id) if open.as_deref() == Some(id.as_str()) => {}
+            _ => self.field_sched.touch(Instant::now()),
+        }
         self.merge(change).await;
         self.refresh_list().await;
         let Some(open) = self.live.as_ref().map(|l| l.id().to_string()) else {
