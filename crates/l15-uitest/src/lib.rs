@@ -714,15 +714,51 @@ impl Harness {
     }
 
     pub fn click_at(&self, e: &Element) {
-        let (x, y) = self.centre(e);
-        self.xdotool(&["mousemove", &format!("{x}"), &format!("{y}"), "click", "1"]);
+        self.hover_until_still(e);
+        self.xdotool(&["click", "1"]);
     }
 
     /// Ctrl-click the element.
     pub fn ctrl_click_at(&self, e: &Element) {
-        let (x, y) = self.centre(e);
-        self.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+        self.hover_until_still(e);
         self.xdotool(&["keydown", "ctrl", "click", "1", "keyup", "ctrl"]);
+    }
+
+    /// Move the pointer onto `e` and keep following it until it stops moving under the
+    /// pointer, as a person aiming at it would. Hovering can itself move things: a field card
+    /// lifts and unfolds its body on hover, which shifts its "link" button. Clicking straight
+    /// after the move landed where the button had been.
+    fn hover_until_still(&self, e: &Element) {
+        let find = |s: &State| {
+            s.elements
+                .iter()
+                .find(|x| x.test == e.test && x.id == e.id)
+                .cloned()
+        };
+        let mut target = e.clone();
+        let t0 = Instant::now();
+        loop {
+            let (x, y) = self.centre(&target);
+            self.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+            std::thread::sleep(Duration::from_millis(150));
+            let a = self.state().as_ref().and_then(find);
+            std::thread::sleep(Duration::from_millis(150));
+            let b = self.state().as_ref().and_then(find);
+            if let (Some(a), Some(b)) = (a, b) {
+                let steady = (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
+                let (bx, by) = self.centre(&b);
+                if steady && (bx, by) == (x, y) {
+                    return;
+                }
+                target = b;
+            }
+            assert!(
+                t0.elapsed() < TIMEOUT,
+                "{} {:?} never held still under the pointer",
+                e.test,
+                e.id
+            );
+        }
     }
 
     // ---- failures --------------------------------------------------------------------
