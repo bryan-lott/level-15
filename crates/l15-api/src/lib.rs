@@ -7,7 +7,7 @@
 //! - `POST /cards/{id}/updates`    append a raw Loro update (octet-stream body) -> 204
 //! - `GET  /cards/{id}/backlinks`  ids of cards linking here -> `["id", ...]`
 //! - `GET  /search?q=..&limit=..`  -> `[{id, title}, ...]`
-//! - `GET  /related?text=..&exclude=<id>&limit=..`  -> `[{id, title, snippet}, ...]` (ranked OR search)
+//! - `GET  /related?text=..&exclude=<id>&limit=..[&include_body=1]`  -> `[{id, title, snippet, score[, body]}, ...]` (ranked OR search; `body` is the visible text, at most 600 chars)
 //! - `GET  /changes`               Server-Sent Events: one `data: <card id>` per change
 //!
 //! Write attribution is server-controlled: every blob is stored with the server's single-operator

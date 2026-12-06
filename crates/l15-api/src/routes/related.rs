@@ -1,4 +1,4 @@
-//! `GET /related?text=..&exclude=<id>&limit=<n>` -> `[{id, title, snippet, score}, ...]`, the cards that
+//! `GET /related?text=..&exclude=<id>&limit=<n>[&include_body=1]` -> `[{id, title, snippet, score[, body]}, ...]`, the cards that
 //! best connect to `text` (typically what the user is writing), best first. An OR search: any
 //! word may match, rarer and more words rank higher. `exclude` (usually the card being edited)
 //! never appears. `limit` defaults to 10 and is clamped to 1..=50. `text` over 4 KiB is a 400.

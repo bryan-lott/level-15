@@ -53,7 +53,10 @@ async fn the_field_on_a_two_thousand_card_store() {
             .collect();
         ids.push(
             client
-                .create(&format!("Card {i}"), &format!("zq{i}x {}", body.join(" ")))
+                .create(
+                    &format!("Card {i}"),
+                    &format!("zq{i}x yk{i}q {}", body.join(" ")),
+                )
                 .await
                 .unwrap(),
         );
@@ -71,7 +74,14 @@ async fn the_field_on_a_two_thousand_card_store() {
         let extra: Vec<&str> = (0..2)
             .map(|_| words[rng.next(words.len())].as_str())
             .collect();
-        let para = format!("notes on zq{target}x and {}\n\n", extra.join(" "));
+        // `zq{target}x yk{target}q` are two words only the target card has: together they outweigh any two
+        // common words another card shares with the text. The paragraph before is a filler with no
+        // word to match (the query is this paragraph and the one before it): else the previous
+        // round's target, matched by its own unique word, would tie with this one on score.
+        let para = format!(
+            "notes on zq{target}x yk{target}q and {}\n\nok so\n\n",
+            extra.join(" ")
+        );
         let _ = h.frames();
         h.type_text(&para);
         let typed = Instant::now();

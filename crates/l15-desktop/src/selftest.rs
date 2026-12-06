@@ -85,6 +85,8 @@ pub async fn run(api: String) {
     rec("list_shows_new_card", format!("{}", until("[...document.querySelectorAll('.list div')].some(d => d.textContent === 'Selftest')", 3000).await.is_some()));
     js::<bool>("[...document.querySelectorAll('.list div')].find(d => d.textContent === 'Selftest').click(); dioxus.send(true)").await;
     rec("open_shows_body", format!("{}", until("document.getElementById('ta') && document.getElementById('ta').value.startsWith('# Hi')", 3000).await.is_some()));
+    // The preview is hidden until Ctrl-P.
+    js::<bool>("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'p', ctrlKey: true, bubbles: true})); dioxus.send(true)").await;
     rec("preview_rendered", format!("{}", until("document.querySelector('#pv h1') && document.querySelector('#pv h1').textContent === 'Hi'", 3000).await.is_some()));
 
     // Caret at 20, a peer inserts 7 chars at 0: the caret must end at 27.
@@ -247,19 +249,31 @@ pub async fn run(api: String) {
     // typed text keeps naming, so the nearest cards change every few hundred milliseconds; the
     // page counts the transitions that start and the animation frames it gets.
     for i in 0..40 {
+        // Each card also names its next two neighbours, so a topic in the text lifts three cards and
+        // the ranking keeps changing as the text moves on.
+        let (a, b) = ((i + 1) % 40, (i + 2) % 40);
         client
             .create(
                 &format!("Topic {i}"),
-                &format!("topic{i} is about some things"),
+                &format!(
+                    "topic{i} topic{a} topic{b} is about some things. I wrote this down after a long conversation, and the details are still fresh enough to be useful. The main point is to keep it small: one idea, in plain words, with a pointer to the next card. Later I want to link this to the cards on the same subject and see which ones turn out to be related, and which are only close in words."
+                ),
             )
             .await
             .expect("create topic");
     }
     sleep(Duration::from_millis(600)).await;
+    // Experiments: `L15_SELFTEST_CSS` is injected as a style sheet before the field is measured.
+    if let Ok(css) = std::env::var("L15_SELFTEST_CSS") {
+        let css = css.replace('\\', "\\\\").replace('\'', "\\'");
+        js::<bool>(&format!("const st = document.createElement('style'); st.textContent = '{css}'; document.head.appendChild(st); dioxus.send(true)")).await;
+    }
     js::<bool>("window.__tr = 0; document.addEventListener('transitionstart', (e) => { if (e.target.classList && e.target.classList.contains('card') && e.propertyName === 'transform') window.__tr++; }, true); window.__fr = []; const f = (t) => { window.__fr.push(t); requestAnimationFrame(f); }; requestAnimationFrame(f); dioxus.send(true)").await;
     js::<bool>("const t = document.getElementById('ta'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); dioxus.send(true)").await;
+    // Words are joined by no-break spaces: the preview collapses an ordinary space at the end of the
+    // text, so typing one would never show there (and the wait for it would time out).
     let text: String = (0..14)
-        .map(|i| format!("-topic{}", (i * 7 + 3) % 40))
+        .map(|i| format!("\u{a0}topic{}", (i * 2 + 3) % 40))
         .collect::<Vec<_>>()
         .join("");
     let mut lat = vec![];
