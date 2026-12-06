@@ -96,8 +96,8 @@ Typing was done by scripted events, not by hand, so this says nothing about how 
 
 `selftest` dispatches synthetic DOM events from inside the page, so it cannot see a bug where a key never
 reaches the page or reaches an element without the handler (that is how Ctrl-N with nothing focused went
-unnoticed). `crates/l15-uitest` drives the real window instead: a private Xvfb display (the first free
-number from `:90`), an in-memory `l15-api`, and the app with `GDK_BACKEND=x11`, all started and killed by the
+unnoticed). `crates/l15-uitest` drives the real window instead: a private Xvfb display (a free
+number the X server picks itself with `-displayfd`), an in-memory `l15-api`, and the app with `GDK_BACKEND=x11`, all started and killed by the
 test (only those PIDs, also on panic). Keys and clicks are `xdotool` events through the X server's input
 path (XTEST), so they go X → GTK → WebKit → DOM like a user's. Your Wayland session and `$DISPLAY` are not
 touched.

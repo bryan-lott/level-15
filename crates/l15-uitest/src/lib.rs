@@ -1,7 +1,7 @@
 //! Click tests for `l15-desktop`: the real window, a private Xvfb display, real X11 input.
 //!
-//! A [`Harness`] starts three child processes of its own (Xvfb on the first free display from
-//! `:90`, an in-memory `l15-api`, and `l15-desktop` built with `--features uitest`) and kills
+//! A [`Harness`] starts three child processes of its own (Xvfb on a free display it picks itself
+//! with `-displayfd`, an in-memory `l15-api`, and `l15-desktop` built with `--features uitest`) and kills
 //! exactly those on drop, also when the test panics. Keys and clicks are sent with `xdotool`
 //! through the X server's input path (XTEST), so they travel X -> GTK -> WebKit -> DOM like a
 //! user's. What the window shows comes back through the JSON file the app writes when it is
@@ -27,6 +27,10 @@ macro_rules! harness {
         match $crate::Harness::start($name) {
             Ok(h) => Some(h),
             Err($crate::Unavailable(why)) => {
+                // scripts/uitest.sh (and so CI) sets this: a run that tests nothing must fail.
+                if std::env::var_os("L15_UITEST_REQUIRE").is_some() {
+                    panic!("{} cannot run and L15_UITEST_REQUIRE is set: {why}", $name);
+                }
                 eprintln!("SKIPPED {}: {why}", $name);
                 None
             }
@@ -165,59 +169,6 @@ pub struct Harness {
     dir: PathBuf,
     /// Spawn order; killed in reverse.
     children: Vec<(&'static str, Child)>,
-    /// Marks our display number as taken for other test processes (see `claim_display`).
-    display_lock: Option<PathBuf>,
-}
-
-/// Is an X server running on display `n`? A server killed with SIGKILL (as `Drop` does) leaves
-/// its socket and lock file behind; those are removed here, so numbers do not run out.
-fn display_in_use(n: u32) -> bool {
-    let socket = format!("/tmp/.X11-unix/X{n}");
-    let lock = format!("/tmp/.X{n}-lock");
-    let lock_owner_alive = fs::read_to_string(&lock)
-        .ok()
-        .and_then(|t| t.trim().parse::<u32>().ok())
-        .is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
-    let listening = std::os::unix::net::UnixStream::connect(&socket).is_ok();
-    if lock_owner_alive || listening {
-        return true;
-    }
-    let _ = fs::remove_file(&socket);
-    let _ = fs::remove_file(&lock);
-    false
-}
-
-/// Reserve display `n` among concurrent test processes: two of them could otherwise both see
-/// `:n` free and both start an Xvfb there, and one would then drive the other's. The lock file
-/// holds the owner's pid; one whose owner is gone is stale and taken over.
-fn claim_display(n: u32) -> bool {
-    let lock = PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock"));
-    for _ in 0..2 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
-            Ok(mut f) => {
-                use std::io::Write;
-                let _ = write!(f, "{}", std::process::id());
-                return true;
-            }
-            Err(_) => {
-                let owner = fs::read_to_string(&lock).unwrap_or_default();
-                let alive = owner
-                    .trim()
-                    .parse::<u32>()
-                    .map(|p| Path::new(&format!("/proc/{p}")).exists())
-                    .unwrap_or(true);
-                if alive {
-                    return false;
-                }
-                let _ = fs::remove_file(&lock);
-            }
-        }
-    }
-    false
 }
 
 fn workspace_root() -> PathBuf {
@@ -323,12 +274,34 @@ impl Harness {
             state_file: dir.join("state.json"),
             dir,
             children: vec![],
-            display_lock: None,
         };
         // `h` owns the children from here on: an early return or panic kills them (Drop).
-        h.start_xvfb()?;
-        h.start_api(&api_bin)?;
-        h.start_app(&app_bin)?;
+        // Past this point the tools exist, so a failure is a bug (in the app or the harness),
+        // never a reason to skip: a crashed app must not pass as SKIPPED.
+        let fail = |h: &Harness, e: Unavailable| -> ! {
+            let keep = workspace_root()
+                .join("target/uitest-failures")
+                .join(&h.name);
+            let _ = fs::create_dir_all(&keep);
+            for f in ["xvfb.log", "api.log", "app.log"] {
+                let _ = fs::copy(h.dir.join(f), keep.join(f));
+            }
+            panic!(
+                "{} failed to start: {} (logs: {})",
+                h.name,
+                e.0,
+                keep.display()
+            )
+        };
+        if let Err(e) = h.start_xvfb() {
+            fail(&h, e)
+        }
+        if let Err(e) = h.start_api(&api_bin) {
+            fail(&h, e)
+        }
+        if let Err(e) = h.start_app(&app_bin) {
+            fail(&h, e)
+        }
         Ok(h)
     }
 
@@ -346,49 +319,67 @@ impl Harness {
         Ok(self.children.len() - 1)
     }
 
+    /// Start a private Xvfb. `-displayfd` makes the X server itself pick a free display number
+    /// (it takes the display's lock file atomically, so concurrent tests can't collide) and
+    /// write it to a pipe we hand it.
     fn start_xvfb(&mut self) -> Result<(), Unavailable> {
-        for n in 90..190 {
-            if display_in_use(n) || !claim_display(n) {
-                continue;
-            }
-            self.display_lock = Some(PathBuf::from(format!("/tmp/l15-uitest-display-{n}.lock")));
-            let mut cmd = Command::new("Xvfb");
-            cmd.args([
-                &format!(":{n}"),
-                "-screen",
-                "0",
-                "1280x800x24",
-                "-nolisten",
-                "tcp",
-            ]);
-            let i = self.spawn("xvfb", cmd)?;
-            let t0 = Instant::now();
-            while t0.elapsed() < Duration::from_secs(5) {
-                // Another test file may have taken the number a moment before us: then our
-                // Xvfb exits and we try the next one.
-                if self.children[i].1.try_wait().ok().flatten().is_some() {
+        let mut fds = [0i32; 2];
+        // SAFETY: pipe2 fills `fds` with two new descriptors. No O_CLOEXEC: the write end must
+        // survive exec into Xvfb.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), 0) } != 0 {
+            return Err(Unavailable(format!(
+                "pipe: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let (rd, wr) = (fds[0], fds[1]);
+        let mut cmd = Command::new("Xvfb");
+        cmd.args([
+            "-displayfd",
+            &wr.to_string(),
+            "-screen",
+            "0",
+            "1280x800x24",
+            "-nolisten",
+            "tcp",
+        ]);
+        let spawned = self.spawn("xvfb", cmd);
+        // SAFETY: `wr` is ours and no longer needed here; `rd` becomes an owned File below.
+        unsafe { libc::close(wr) };
+        let mut reader = {
+            use std::os::fd::FromRawFd;
+            // SAFETY: `rd` is a valid descriptor we own, handed over exactly once.
+            unsafe { fs::File::from_raw_fd(rd) }
+        };
+        let i = spawned.unwrap_or_else(|e| panic!("Xvfb: {}", e.0));
+        // Read the display number on a helper thread, so a silent Xvfb can't hang the test.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 16];
+            let mut got = Vec::new();
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
                     break;
                 }
-                let up = Command::new("xdotool")
-                    .arg("getdisplaygeometry")
-                    .env("DISPLAY", format!(":{n}"))
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                if up {
-                    self.display = format!(":{n}");
-                    return Ok(());
+                got.extend_from_slice(&buf[..n]);
+                if got.contains(&b'\n') {
+                    break;
                 }
-                std::thread::sleep(Duration::from_millis(20));
             }
-            let (_, mut c) = self.children.remove(i);
-            let _ = c.kill();
-            let _ = c.wait();
-            if let Some(l) = self.display_lock.take() {
-                let _ = fs::remove_file(l);
-            }
-        }
-        Err(Unavailable("no Xvfb could be started on :90..:189".into()))
+            let _ = tx.send(String::from_utf8_lossy(&got).trim().to_string());
+        });
+        let n = rx
+            .recv_timeout(TIMEOUT)
+            .ok()
+            .filter(|n| n.parse::<u32>().is_ok())
+            .unwrap_or_else(|| {
+                let log = fs::read_to_string(self.dir.join("xvfb.log")).unwrap_or_default();
+                let _ = self.children[i].1.try_wait();
+                panic!("Xvfb reported no display number: {log}")
+            });
+        self.display = format!(":{n}");
+        Ok(())
     }
 
     fn start_api(&mut self, bin: &Path) -> Result<(), Unavailable> {
@@ -809,21 +800,26 @@ impl Drop for Harness {
         if std::thread::panicking() && !self.display.is_empty() {
             self.save_failure();
         }
-        // Only our own children, newest first (app, api, Xvfb); never by name.
-        for (_, c) in self.children.iter_mut().rev() {
+        // Only our own children, newest first (app, api, Xvfb); never by name. Xvfb gets
+        // SIGTERM so it removes its own socket and lock file: deleting them ourselves could
+        // delete those of a newer Xvfb that already took the same display number.
+        for (what, c) in self.children.iter_mut().rev() {
+            if *what == "xvfb" {
+                // SAFETY: kill(2) on our own child's pid.
+                unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_secs(3) {
+                    if c.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             let _ = c.kill();
             let _ = c.wait();
         }
         if !std::thread::panicking() {
             let _ = fs::remove_dir_all(&self.dir);
-        }
-        if let Some(l) = self.display_lock.take() {
-            let _ = fs::remove_file(l);
-        }
-        if let Some(n) = self.display.strip_prefix(':') {
-            // Xvfb was killed, not asked to exit, so it left these behind.
-            let _ = fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
-            let _ = fs::remove_file(format!("/tmp/.X{n}-lock"));
         }
     }
 }

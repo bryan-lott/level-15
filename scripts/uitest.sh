@@ -21,6 +21,8 @@ fi
 run "${build[@]}" -p l15-api -p l15-desktop --features l15-desktop/uitest
 mkdir -p target/uitest
 cp "target/$profile/l15-api" "target/$profile/l15-desktop" target/uitest/
+# Every click test must run: a missing tool or binary fails instead of skipping.
+export L15_UITEST_REQUIRE=1
 export L15_API_BIN="$PWD/target/uitest/l15-api" L15_DESKTOP_BIN="$PWD/target/uitest/l15-desktop"
 # Each test starts its own Xvfb and window; two at a time is plenty.
 run cargo test --locked -p l15-uitest "$@" -- --nocapture --test-threads="${UITEST_THREADS:-2}"
