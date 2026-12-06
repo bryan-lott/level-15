@@ -1,8 +1,10 @@
 //! UI-free state: card list, the open card's editor buffers, shortcuts. The Dioxus components
 //! only show this and forward events; `session.rs` performs the `Cmd`s it asks for.
 use crate::edit::{self, Edit, char_from_utf16, utf16_from_char};
+use crate::field::Field;
 use crate::md;
 use l15_client::SearchHit;
+use std::time::Instant;
 
 /// Side effects requested by the state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub enum Cmd {
     TitleBlur,
     /// A link in the preview was clicked: open it in the system browser.
     OpenLink(String),
+    /// Insert `[[id]]` at the caret of the open card.
+    InsertLink(String),
     /// Push pending edits now.
     Flush,
     /// The window is closing: push, and only quit if that worked.
@@ -201,6 +205,13 @@ pub struct App {
     pub title_gen: u64,
     /// The newest textarea input event (by the page's sequence number) already taken in.
     pub body_seq: u64,
+    /// The field of related cards behind the editor.
+    pub field: Field,
+    /// The search overlay (box and card list) is showing.
+    pub search_open: bool,
+    /// The Markdown preview is showing under the editor (Ctrl-P); hidden by default so the
+    /// editor is small and covers less of the field.
+    pub preview_open: bool,
 }
 
 impl App {
@@ -259,6 +270,55 @@ impl App {
         }
     }
 
+    /// A search box that was just opened starts empty (it is a new input element, so it shows
+    /// no old text), and the list under it with it.
+    fn fresh_search(&mut self) -> Vec<Cmd> {
+        if self.search_open {
+            vec![self.set_query("")]
+        } else {
+            vec![]
+        }
+    }
+
+    /// Everything that is a key press and not a text edit: the shortcuts, the search overlay
+    /// (Ctrl-K, `/`, Esc) and, while the keyboard is in the field, moving through its cards.
+    /// The page only reports the keys it has a use for (`INSTALL_JS`).
+    fn on_key(&mut self, k: &KeyInput) -> Vec<Cmd> {
+        let plain = !(k.ctrl || k.meta || k.alt);
+        if (k.ctrl || k.meta) && !k.alt && !k.shift && k.key.eq_ignore_ascii_case("p") {
+            self.preview_open = !self.preview_open;
+            return vec![];
+        }
+        if (k.ctrl || k.meta) && !k.alt && !k.shift && k.key.eq_ignore_ascii_case("k") {
+            self.search_open = !self.search_open;
+            return self.fresh_search();
+        }
+        if plain && !k.shift && k.key == "/" && !self.field.frozen_by_keys() {
+            self.search_open = true;
+            return self.fresh_search();
+        }
+        if plain && k.key == "Escape" && self.search_open {
+            self.search_open = false;
+            return vec![];
+        }
+        if plain && self.field.frozen_by_keys() {
+            let focus = self.field.focus.clone();
+            match (k.key.as_str(), focus) {
+                ("ArrowRight" | "ArrowDown", _) => self.field.move_focus(1),
+                ("ArrowLeft" | "ArrowUp", _) => self.field.move_focus(-1),
+                ("Enter", Some(id)) => return vec![Cmd::Open(id)],
+                ("l" | "L", Some(id)) => return vec![Cmd::InsertLink(id)],
+                _ => {}
+            }
+            return vec![];
+        }
+        let cmds = self.key(k);
+        if cmds.contains(&Cmd::New) {
+            self.search_open = false;
+        }
+        cmds
+    }
+
     /// Handle one UI event. Edits carry the epoch of the field they came from: one typed into
     /// the previous card's field while a switch was in flight must not touch the new card.
     /// They also carry a sequence number from the page: one the session already took from a
@@ -295,9 +355,32 @@ impl App {
                 self.titling = on;
                 if on { vec![] } else { vec![Cmd::TitleBlur] }
             }
-            Msg::Open(id) => vec![Cmd::Open(id)],
-            Msg::New => vec![Cmd::New],
-            Msg::Key(k) => self.key(&k),
+            Msg::Caret { epoch, start, end } => {
+                if epoch == self.epoch
+                    && let Some(ed) = self.editor.as_mut()
+                {
+                    ed.set_selection_utf16(start, end);
+                }
+                vec![]
+            }
+            Msg::Open(id) => {
+                self.search_open = false;
+                vec![Cmd::Open(id)]
+            }
+            Msg::New => {
+                self.search_open = false;
+                vec![Cmd::New]
+            }
+            Msg::Hover(on) => {
+                self.field.set_hover(on, Instant::now());
+                vec![]
+            }
+            Msg::FieldFocus(on) => {
+                self.field.set_focus(on, Instant::now());
+                vec![]
+            }
+            Msg::InsertLink(id) => vec![Cmd::InsertLink(id)],
+            Msg::Key(k) => self.on_key(&k),
             Msg::Link(url) if md::is_external(&url) => vec![Cmd::OpenLink(url)],
             Msg::Link(_) => vec![],
             Msg::Close => vec![Cmd::Quit],
@@ -324,7 +407,19 @@ pub enum Msg {
         composing: bool,
         sel: Option<(usize, usize)>,
     },
-    /// A card was clicked in the list or in the backlinks.
+    /// The caret or selection moved without the text changing (UTF-16 offsets).
+    Caret {
+        epoch: u64,
+        start: usize,
+        end: usize,
+    },
+    /// The mouse entered (true) or left the field of cards.
+    Hover(bool),
+    /// Keyboard focus entered (true) or left the field of cards.
+    FieldFocus(bool),
+    /// Insert a link to this card at the caret (the card's link control, Ctrl-click, `l`).
+    InsertLink(String),
+    /// A card was clicked in the list, in the field or in the backlinks.
     Open(String),
     /// The "new card" button.
     New,
@@ -827,5 +922,300 @@ mod tests {
         app.set_title("T!");
         assert_eq!(app.body_seed, "start");
         assert_eq!(app.title_seed, "T");
+    }
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use crate::field::Update;
+    use l15_client::RelatedHit;
+
+    fn k(key: &str) -> Msg {
+        Msg::Key(KeyInput {
+            key: key.into(),
+            ..KeyInput::default()
+        })
+    }
+    fn ctrl(key: &str) -> Msg {
+        Msg::Key(KeyInput {
+            key: key.into(),
+            ctrl: true,
+            ..KeyInput::default()
+        })
+    }
+    fn with_cards() -> App {
+        let mut app = App::default();
+        let hits = ["a", "b", "c"]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| RelatedHit {
+                id: id.to_string(),
+                title: id.to_string(),
+                snippet: String::new(),
+                score: 10.0 - i as f64 * 3.0,
+            })
+            .collect();
+        app.field
+            .apply(Update { hits, quiet: false }, Instant::now());
+        app
+    }
+
+    #[test]
+    fn ctrl_k_toggles_the_search_overlay_and_ctrl_k_with_other_modifiers_does_not() {
+        let mut app = App::default();
+        app.list.query = "old".into();
+        assert_eq!(
+            app.update(ctrl("k")),
+            vec![Cmd::Search(String::new())],
+            "a box opened fresh lists everything"
+        );
+        assert!(app.search_open);
+        assert_eq!(app.list.query, "");
+        assert!(app.update(ctrl("K")).is_empty());
+        assert!(!app.search_open);
+        for (alt, shift) in [(true, false), (false, true)] {
+            app.update(Msg::Key(KeyInput {
+                key: "k".into(),
+                ctrl: true,
+                alt,
+                shift,
+                ..KeyInput::default()
+            }));
+            assert!(!app.search_open, "alt={alt} shift={shift}");
+        }
+        app.update(Msg::Key(KeyInput {
+            key: "k".into(),
+            meta: true,
+            ..KeyInput::default()
+        }));
+        assert!(app.search_open, "Cmd-K");
+        app.update(k("k"));
+        assert!(app.search_open, "a plain k is not a shortcut");
+    }
+    #[test]
+    fn slash_opens_search_and_escape_closes_it() {
+        let mut app = App::default();
+        assert_eq!(app.update(k("/")), vec![Cmd::Search(String::new())]);
+        assert!(app.search_open);
+        assert!(app.update(k("Escape")).is_empty());
+        assert!(!app.search_open);
+        // Escape with nothing open does nothing.
+        assert!(app.update(k("Escape")).is_empty());
+        assert!(!app.search_open);
+    }
+    #[test]
+    fn slash_inside_the_field_is_not_a_search_shortcut() {
+        let mut app = with_cards();
+        app.update(Msg::FieldFocus(true));
+        app.update(k("/"));
+        assert!(!app.search_open);
+    }
+    #[test]
+    fn opening_or_creating_a_card_closes_the_overlay() {
+        let mut app = App::default();
+        app.search_open = true;
+        assert_eq!(
+            app.update(Msg::Open("x".into())),
+            vec![Cmd::Open("x".into())]
+        );
+        assert!(!app.search_open);
+        app.search_open = true;
+        assert_eq!(app.update(Msg::New), vec![Cmd::New]);
+        assert!(!app.search_open);
+    }
+    #[test]
+    fn arrows_walk_the_cards_in_depth_order_and_enter_opens_the_focused_one() {
+        let mut app = with_cards();
+        app.update(Msg::FieldFocus(true));
+        assert_eq!(app.field.focus.as_deref(), Some("a"));
+        assert!(app.update(k("ArrowRight")).is_empty());
+        assert_eq!(app.field.focus.as_deref(), Some("b"));
+        app.update(k("ArrowDown"));
+        assert_eq!(app.field.focus.as_deref(), Some("c"));
+        app.update(k("ArrowLeft"));
+        assert_eq!(app.field.focus.as_deref(), Some("b"));
+        app.update(k("ArrowUp"));
+        assert_eq!(app.field.focus.as_deref(), Some("a"));
+        app.update(k("ArrowDown"));
+        assert_eq!(app.update(k("Enter")), vec![Cmd::Open("b".into())]);
+    }
+    #[test]
+    fn l_links_the_focused_card_in_either_case() {
+        let mut app = with_cards();
+        app.update(Msg::FieldFocus(true));
+        app.update(k("ArrowRight"));
+        assert_eq!(app.update(k("l")), vec![Cmd::InsertLink("b".into())]);
+        assert_eq!(app.update(k("L")), vec![Cmd::InsertLink("b".into())]);
+    }
+    #[test]
+    fn field_keys_do_nothing_when_the_keyboard_is_not_in_the_field() {
+        let mut app = with_cards();
+        assert!(app.update(k("Enter")).is_empty());
+        assert!(app.update(k("l")).is_empty());
+        app.update(k("ArrowRight"));
+        assert_eq!(app.field.focus, None);
+        app.update(Msg::FieldFocus(true));
+        app.update(Msg::FieldFocus(false));
+        assert!(app.update(k("Enter")).is_empty());
+    }
+    #[test]
+    fn ctrl_chords_in_the_field_are_not_field_keys() {
+        let mut app = with_cards();
+        app.update(Msg::FieldFocus(true));
+        assert!(
+            app.update(Msg::Key(KeyInput {
+                key: "Enter".into(),
+                ctrl: true,
+                ..KeyInput::default()
+            }))
+            .is_empty()
+        );
+        // ... but the app's own shortcuts still work from the field.
+        assert_eq!(app.update(ctrl("n")), vec![Cmd::New]);
+        assert_eq!(app.update(ctrl("s")), vec![Cmd::Flush]);
+    }
+    #[test]
+    fn hover_freezes_the_field_and_leaving_applies_what_was_queued() {
+        let mut app = with_cards();
+        app.update(Msg::Hover(true));
+        assert!(app.field.frozen());
+        app.field.apply(
+            Update {
+                hits: vec![RelatedHit {
+                    id: "z".into(),
+                    title: "z".into(),
+                    snippet: String::new(),
+                    score: 1.0,
+                }],
+                quiet: false,
+            },
+            Instant::now(),
+        );
+        assert_eq!(app.field.ids(), ["a", "b", "c"]);
+        app.update(Msg::Hover(false));
+        assert!(!app.field.frozen());
+        assert_eq!(app.field.ids(), ["z"]);
+    }
+    #[test]
+    fn the_caret_message_moves_the_caret_of_the_current_epoch_only() {
+        let mut app = App::default();
+        app.open(Editor::new("id", "T", "hello world"));
+        let epoch = app.epoch;
+        app.update(Msg::Caret {
+            epoch,
+            start: 3,
+            end: 5,
+        });
+        let ed = app.editor.as_ref().unwrap();
+        assert_eq!((ed.cursor, ed.sel_end), (3, 5));
+        app.update(Msg::Caret {
+            epoch: epoch + 1,
+            start: 9,
+            end: 9,
+        });
+        let ed = app.editor.as_ref().unwrap();
+        assert_eq!(
+            (ed.cursor, ed.sel_end),
+            (3, 5),
+            "an old field's caret is ignored"
+        );
+    }
+    #[test]
+    fn a_caret_message_without_an_open_card_is_ignored() {
+        let mut app = App::default();
+        assert!(
+            app.update(Msg::Caret {
+                epoch: 0,
+                start: 1,
+                end: 1
+            })
+            .is_empty()
+        );
+    }
+    #[test]
+    fn insert_link_asks_the_session_to_insert() {
+        let mut app = App::default();
+        assert_eq!(
+            app.update(Msg::InsertLink("x".into())),
+            vec![Cmd::InsertLink("x".into())]
+        );
+    }
+}
+
+#[cfg(test)]
+mod search_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_n_with_the_search_open_closes_it_as_it_opens_the_new_card() {
+        let mut app = App::default();
+        app.search_open = true;
+        let cmds = app.update(Msg::Key(KeyInput {
+            key: "n".into(),
+            ctrl: true,
+            ..KeyInput::default()
+        }));
+        assert_eq!(cmds, vec![Cmd::New]);
+        assert!(!app.search_open);
+    }
+    #[test]
+    fn ctrl_s_leaves_the_search_open() {
+        let mut app = App::default();
+        app.search_open = true;
+        let cmds = app.update(Msg::Key(KeyInput {
+            key: "s".into(),
+            ctrl: true,
+            ..KeyInput::default()
+        }));
+        assert_eq!(cmds, vec![Cmd::Flush]);
+        assert!(app.search_open);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    fn ctrl_p() -> Msg {
+        Msg::Key(KeyInput {
+            key: "p".into(),
+            ctrl: true,
+            ..KeyInput::default()
+        })
+    }
+    #[test]
+    fn the_preview_is_hidden_until_ctrl_p_and_ctrl_p_toggles_it() {
+        let mut app = App::default();
+        assert!(!app.preview_open);
+        assert!(app.update(ctrl_p()).is_empty());
+        assert!(app.preview_open);
+        app.update(ctrl_p());
+        assert!(!app.preview_open);
+    }
+    #[test]
+    fn other_ctrl_p_chords_and_a_plain_p_do_not_toggle() {
+        let mut app = App::default();
+        for k in [
+            KeyInput {
+                key: "p".into(),
+                ctrl: true,
+                shift: true,
+                ..KeyInput::default()
+            },
+            KeyInput {
+                key: "p".into(),
+                ctrl: true,
+                alt: true,
+                ..KeyInput::default()
+            },
+            KeyInput {
+                key: "p".into(),
+                ..KeyInput::default()
+            },
+        ] {
+            app.update(Msg::Key(k));
+            assert!(!app.preview_open);
+        }
     }
 }

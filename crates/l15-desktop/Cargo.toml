@@ -21,6 +21,7 @@ uitest = ["gui", "dep:serde_json"]
 
 [dependencies]
 l15-client = { path = "../l15-client" }
+l15-core = { path = "../l15-core" }
 anyhow.workspace = true
 futures.workspace = true
 tokio.workspace = true
@@ -38,5 +39,4 @@ required-features = ["gui"]
 axum = "0.8"
 l15-api = { path = "../l15-api" }
 l15-store = { path = "../l15-store" }
-l15-core = { path = "../l15-core" }
 async-trait = "0.1"

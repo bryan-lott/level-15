@@ -2,6 +2,7 @@
 //! is here, without any GUI dependency, so it is unit- and integration-tested.
 pub mod config;
 pub mod edit;
+pub mod field;
 pub mod md;
 pub mod session;
 pub mod state;

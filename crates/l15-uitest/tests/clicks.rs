@@ -26,9 +26,7 @@ async fn clicking_a_card_opens_it_and_typing_reaches_the_server() {
     let client = h.client();
     client.create("other", "not this one").await.unwrap();
     let id = client.create("alpha", "first line").await.unwrap();
-    h.wait_for("both cards listed", |s| s.hit("alpha").is_some());
-
-    h.click_hit("alpha");
+    h.open_card_by_title("alpha");
 
     let s = h.wait_for("alpha open", |s| {
         s.open.as_deref() == Some(&id) && s.body.as_deref() == Some("first line")

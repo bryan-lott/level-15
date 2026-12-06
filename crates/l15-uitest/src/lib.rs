@@ -44,10 +44,34 @@ pub struct Element {
     pub test: String,
     pub id: Option<String>,
     pub text: String,
+    /// The element's other `data-*` attributes (`depth`, `slot`, `tier`, `leaving`, ...).
+    #[serde(default)]
+    pub attrs: std::collections::HashMap<String, String>,
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
+}
+
+impl Element {
+    /// A `data-*` attribute (`attr("tier")` is `data-tier`).
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
+    }
+    /// A card in the foreground layer.
+    pub fn front(&self) -> bool {
+        self.attr("tier") == Some("front") && self.attr("leaving") != Some("true")
+    }
+    pub fn depth(&self) -> f64 {
+        self.attr("depth")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(-1.0)
+    }
+    pub fn slot(&self) -> usize {
+        self.attr("slot")
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(usize::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +93,9 @@ pub struct State {
     /// Id of the open card.
     pub open: Option<String>,
     pub hits: Vec<Hit>,
+    /// The search query the app has taken in (and listed the hits of).
+    #[serde(default)]
+    pub query: String,
     pub elements: Vec<Element>,
 }
 
@@ -81,6 +108,51 @@ impl State {
         self.elements
             .iter()
             .find(|e| e.test == "hit" && e.text == title)
+    }
+    /// The field card for card `id` (present while it is in the field, also while fading out).
+    pub fn card(&self, id: &str) -> Option<&Element> {
+        self.elements
+            .iter()
+            .find(|e| e.test == "card" && e.id.as_deref() == Some(id))
+    }
+    /// Every card in the field.
+    pub fn cards(&self) -> impl Iterator<Item = &Element> {
+        self.elements.iter().filter(|e| e.test == "card")
+    }
+    /// The field itself (its `frozen` and `queued` attributes).
+    pub fn field(&self) -> Option<&Element> {
+        self.element("field")
+    }
+    /// Is the field frozen (the mouse is over it, or the keyboard is in it)?
+    pub fn frozen(&self) -> bool {
+        self.field().and_then(|f| f.attr("frozen")) == Some("true")
+    }
+    /// Is a new ranking waiting for the field to thaw?
+    pub fn queued(&self) -> bool {
+        self.field().and_then(|f| f.attr("queued")) == Some("true")
+    }
+    /// The card with keyboard focus in the field.
+    pub fn focused_card(&self) -> Option<&Element> {
+        self.cards().find(|c| c.attr("focused") == Some("true"))
+    }
+    /// Where every card in the field is, as the field placed it: (id, slot, depth in tenths)
+    /// sorted by id, for comparing two snapshots. A card on its way out does not count. (The
+    /// rectangles in `elements` are where a card is on screen right now, which during a
+    /// transition is somewhere between two places.)
+    pub fn positions(&self) -> Vec<(String, usize, i64)> {
+        let mut v: Vec<_> = self
+            .cards()
+            .filter(|c| c.attr("leaving") != Some("true"))
+            .map(|c| {
+                (
+                    c.id.clone().unwrap_or_default(),
+                    c.slot(),
+                    (c.depth() * 10.0).round() as i64,
+                )
+            })
+            .collect();
+        v.sort();
+        v
     }
 }
 
@@ -472,9 +544,143 @@ impl Harness {
         self.click_at(&e);
     }
 
-    fn click_at(&self, e: &Element) {
-        // The window has no decorations (no window manager), so viewport pixels plus the
-        // window's origin are screen pixels.
+    /// Open the search overlay with Ctrl-K and wait for it.
+    pub fn open_search(&self) {
+        self.key("ctrl+k");
+        self.wait_for("the search overlay", |s| s.element("search").is_some());
+        self.wait_for("the search box focused", |s| {
+            s.focus.as_deref() == Some("search")
+        });
+    }
+
+    /// Open the card titled `title` from the search overlay, with the mouse.
+    pub fn open_card_by_title(&self, title: &str) {
+        self.open_search();
+        // Narrow the list to it (the overlay scrolls, and a row below the fold cannot be clicked).
+        self.type_text(title);
+        // Typing is done when the app has taken the whole query in and the list shows its hits.
+        let t0 = Instant::now();
+        loop {
+            let s = self.wait_for(&format!("{title:?} listed in the overlay"), |s| {
+                s.hit(title).is_some()
+            });
+            let rows = s.elements.iter().filter(|e| e.test == "hit").count();
+            if s.query == title && rows == s.hits.len() {
+                break;
+            }
+            assert!(
+                t0.elapsed() < TIMEOUT,
+                "the app never took the query {title:?} in (has {:?})",
+                s.query
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.settle();
+        self.click_hit(title);
+    }
+
+    /// Wait until nothing on the page has moved for a quarter of a second (animations done).
+    pub fn settle(&self) -> State {
+        let t0 = Instant::now();
+        let mut last = (u64::MAX, Instant::now());
+        while t0.elapsed() < TIMEOUT {
+            if let Some(s) = self.state() {
+                if s.n != last.0 {
+                    last = (s.n, Instant::now());
+                } else if last.1.elapsed() >= Duration::from_millis(250) {
+                    return s;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the page never settled within {TIMEOUT:?}");
+    }
+
+    /// Click the element with this `data-test` id and card id (a card, its link control). The
+    /// element is looked up until it has stood still for a moment: a click on something that is
+    /// still sliding lands where it was, not where it is going.
+    pub fn click_for(&self, test: &str, id: &str) {
+        let find = || {
+            self.state().and_then(|s| {
+                s.elements
+                    .iter()
+                    .find(|e| e.test == test && e.id.as_deref() == Some(id))
+                    .cloned()
+            })
+        };
+        let t0 = Instant::now();
+        loop {
+            let a = find();
+            std::thread::sleep(Duration::from_millis(120));
+            let b = find();
+            if let (Some(a), Some(b)) = (a, b)
+                && (a.x - b.x).abs() < 0.5
+                && (a.y - b.y).abs() < 0.5
+            {
+                return self.click_at(&b);
+            }
+            assert!(t0.elapsed() < TIMEOUT, "no steady {test} for {id} to click");
+        }
+    }
+
+    /// Click the field card for card `id`.
+    pub fn click_card(&self, id: &str) {
+        self.click_for("card", id);
+    }
+
+    /// Put the mouse over the centre of an element, without clicking.
+    pub fn hover(&self, e: &Element) {
+        let (x, y) = self.centre(e);
+        self.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+    }
+
+    /// Put the mouse over the card for `id` (once it has stood still: see `click_for`).
+    pub fn hover_card(&self, id: &str) {
+        let t0 = Instant::now();
+        loop {
+            let find = || self.state().and_then(|s| s.card(id).cloned());
+            let a = find();
+            std::thread::sleep(Duration::from_millis(120));
+            let b = find();
+            if let (Some(a), Some(b)) = (a, b)
+                && (a.x - b.x).abs() < 0.5
+                && (a.y - b.y).abs() < 0.5
+            {
+                return self.hover(&b);
+            }
+            assert!(t0.elapsed() < TIMEOUT, "no steady card {id} to hover");
+        }
+    }
+
+    /// Move the mouse onto the editor (away from the field).
+    pub fn hover_editor(&self) {
+        let s = self.state().expect("no snapshot yet");
+        let e = s.element("body").expect("no editor").clone();
+        self.hover(&e);
+    }
+
+    /// Ask the page for the animation-frame timestamps (ms) since the last call.
+    pub fn frames(&self) -> Vec<f64> {
+        let req = self.state_file.with_extension("frames-req");
+        let out = self.state_file.with_extension("frames");
+        let _ = fs::remove_file(&out);
+        fs::write(&req, "").expect("frames request");
+        let t0 = Instant::now();
+        while t0.elapsed() < TIMEOUT {
+            if let Some(v) = fs::read_to_string(&out)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+            {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the page never answered the frame request");
+    }
+
+    /// Screen coordinates of the centre of `e`. The window has no decorations (no window
+    /// manager), so viewport pixels plus the window's origin are screen pixels.
+    fn centre(&self, e: &Element) -> (i64, i64) {
         let geo = self.xdotool(&["getwindowgeometry", "--shell", &self.window]);
         let get = |k: &str| -> f64 {
             geo.lines()
@@ -482,18 +688,30 @@ impl Harness {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0)
         };
-        let x = get("X") + e.x + e.w / 2.0;
-        let y = get("Y") + e.y + e.h / 2.0;
-        self.xdotool(&[
-            "mousemove",
-            &format!("{}", x as i64),
-            &format!("{}", y as i64),
-            "click",
-            "1",
-        ]);
+        (
+            (get("X") + e.x + e.w / 2.0) as i64,
+            (get("Y") + e.y + e.h / 2.0) as i64,
+        )
+    }
+
+    pub fn click_at(&self, e: &Element) {
+        let (x, y) = self.centre(e);
+        self.xdotool(&["mousemove", &format!("{x}"), &format!("{y}"), "click", "1"]);
+    }
+
+    /// Ctrl-click the element.
+    pub fn ctrl_click_at(&self, e: &Element) {
+        let (x, y) = self.centre(e);
+        self.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+        self.xdotool(&["keydown", "ctrl", "click", "1", "keyup", "ctrl"]);
     }
 
     // ---- failures --------------------------------------------------------------------
+
+    /// Where files for the operator go: `target/uitest-artifacts/<name>`.
+    pub fn artifact(&self, name: &str) -> PathBuf {
+        workspace_root().join("target/uitest-artifacts").join(name)
+    }
 
     /// Save a screenshot of the whole display; returns its path.
     pub fn screenshot(&self, path: &Path) -> bool {

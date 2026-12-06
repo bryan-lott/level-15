@@ -30,9 +30,9 @@ async fn ctrl_n_while_typing_in_the_body_saves_the_old_card_and_opens_a_new_one(
     };
     let client = h.client();
     let old = client.create("old", "").await.unwrap();
-    h.wait_for("the card in the list", |s| s.hit("old").is_some());
-    h.click_hit("old");
+    h.open_card_by_title("old");
     h.wait_for("the card open", |s| s.open.as_deref() == Some(&old));
+    h.wait_for("the editor shown", |s| s.element("body").is_some());
     h.click("body");
     h.wait_for("the body focused", |s| s.focus.as_deref() == Some("body"));
     h.type_text("typed text");
@@ -60,8 +60,8 @@ async fn ctrl_n_in_the_search_box_opens_a_new_card() {
     let Some(h) = harness!("ctrl_n_in_search") else {
         return;
     };
-    h.wait_for("the window", |s| s.element("search").is_some());
-    h.click("search");
+    h.wait_for("the window", |s| s.element("new").is_some());
+    h.open_search();
     h.wait_for("the search box focused", |s| {
         s.focus.as_deref() == Some("search")
     });
@@ -81,10 +81,13 @@ async fn ctrl_n_after_clicking_a_card_in_the_list_opens_a_new_card() {
         return;
     };
     let old = h.client().create("old", "text").await.unwrap();
-    h.wait_for("the card in the list", |s| s.hit("old").is_some());
-    h.click_hit("old");
-    let s = h.wait_for("the card open", |s| s.open.as_deref() == Some(&old));
-    assert_eq!(s.focus.as_deref(), Some("tag:body"), "precondition");
+    h.open_card_by_title("old");
+    h.wait_for("the card open and the list gone", |s| {
+        s.open.as_deref() == Some(&old) && s.element("overlay").is_none()
+    });
+    h.wait_for("nothing focused", |s| {
+        s.focus.as_deref() == Some("tag:body")
+    });
 
     h.key("ctrl+n");
 
