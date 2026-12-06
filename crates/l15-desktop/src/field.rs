@@ -140,7 +140,23 @@ pub const EDITOR: Rect = Rect {
     h: 0.84,
 };
 /// A card is this share of the window's width, 5:3.
-pub const CARD_W: f64 = 0.2;
+pub const CARD_W: f64 = 0.22;
+/// What the window draws over the field, as shares (CSS: the button bar at the top left, the
+/// status line along the bottom): no card's title may sit under them.
+pub const CHROME: [Rect; 2] = [
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 0.2,
+        h: 0.045,
+    },
+    Rect {
+        x: 0.0,
+        y: 0.96,
+        w: 1.0,
+        h: 0.04,
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -163,8 +179,9 @@ impl Rect {
     }
 }
 
-/// Where a card sits: centre as a share of the window and a slight tilt in degrees. Its size
-/// comes from its depth (`look`), not from where it is.
+/// Where a card sits: the middle of its top edge as a share of the window and a slight tilt in
+/// degrees. Cards hang from their top edge (so the title is where the layout says whatever the
+/// window's shape); a card's size comes from its depth (`look`), not from where it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pos {
     pub x: f64,
@@ -172,40 +189,48 @@ pub struct Pos {
     pub tilt: f64,
 }
 
-/// The centres of the five foreground slots: in the gutters beside the editor, best first.
+/// The five foreground slots: in the gutters beside the editor, best first.
 const FRONT_AT: [(f64, f64); FRONT] = [
-    (0.13, 0.28),
-    (0.87, 0.32),
-    (0.125, 0.60),
-    (0.875, 0.68),
-    (0.13, 0.90),
+    (0.13, 0.16),
+    (0.87, 0.20),
+    (0.125, 0.47),
+    (0.875, 0.56),
+    (0.13, 0.76),
+];
+
+/// The background slots, best first. Each shows its title strip where nothing nearer covers
+/// it: along the top edge above the editor, and in the gaps between the foreground cards in
+/// the gutters. Where cards stack, the upper one is farther back, so the lower one only
+/// covers the upper one's body.
+const BACK_AT: [(f64, f64); SLOTS - FRONT] = [
+    (0.34, 0.015),
+    (0.15, 0.105),
+    (0.84, 0.14),
+    (0.66, 0.015),
+    (0.15, 0.385),
+    (0.86, 0.49),
+    (0.5, 0.015),
+    (0.13, 0.69),
+    (0.87, 0.90),
+    (0.9, 0.425),
+    (0.83, 0.085),
+    (0.92, 0.84),
+    (0.07, 0.055),
+    (0.91, 0.03),
+    (0.88, 0.78),
 ];
 
 /// Where slot `slot` is. The same slot always has the same place, so the same ranking always
-/// gives the same picture. Background slots are spread over the whole window (golden-angle
-/// rings), many of them behind the editor.
+/// gives the same picture.
 pub fn slot_pos(slot: usize) -> Pos {
     let slot = slot.min(SLOTS - 1);
     let tilt = ((slot * 37 % 11) as f64 - 5.0) * 0.5;
-    if slot < FRONT {
-        let (x, y) = FRONT_AT[slot];
-        return Pos { x, y, tilt };
-    }
-    // Background slots alternate between the two gutters, a column of staggered rows in each:
-    // every card shows at least its title strip outside the editor and inside the window.
-    let j = slot - FRONT;
-    let (side, row) = (j % 2, (j / 2) as f64);
-    let inner = if (j / 2) % 2 == 1 { 0.07 } else { 0.0 };
-    let from_edge = 0.085 + inner;
-    Pos {
-        x: if side == 0 {
-            from_edge
-        } else {
-            1.0 - from_edge
-        },
-        y: 0.09 + 0.122 * row,
-        tilt,
-    }
+    let (x, y) = if slot < FRONT {
+        FRONT_AT[slot]
+    } else {
+        BACK_AT[slot - FRONT]
+    };
+    Pos { x, y, tilt }
 }
 
 /// The card's rectangle in window shares, for a window `aspect` (width / height) wide.
@@ -214,7 +239,7 @@ pub fn card_rect(p: &Pos, scale: f64, aspect: f64) -> Rect {
     let h = w * 3.0 / 5.0 * aspect;
     Rect {
         x: p.x - w / 2.0,
-        y: p.y - h / 2.0,
+        y: p.y,
         w,
         h,
     }
@@ -253,7 +278,7 @@ pub fn card_style(c: &Card, quiet: bool) -> String {
     };
     let z = if c.leaving { 1 } else { 100 - c.slot };
     format!(
-        "transform: translate(calc({:.1}vw - 50%), calc({:.1}vh - 50%)) rotate({:.1}deg) scale({:.2}); opacity: {:.2}; z-index: {z};",
+        "transform: translate(calc({:.1}vw - 50%), {:.1}vh) rotate({:.1}deg) scale({:.2}); opacity: {:.2}; z-index: {z};",
         p.x * 100.0,
         p.y * 100.0,
         p.tilt,
@@ -296,7 +321,7 @@ pub fn order(current: &[String], hits: &[RelatedHit], margin: f64, cap: usize) -
 pub struct Card {
     pub id: String,
     pub title: String,
-    pub snippet: String,
+    pub body: String,
     pub slot: usize,
     pub depth: f64,
     /// Fading out: kept `MOVE` long, then dropped.
@@ -426,7 +451,7 @@ impl Field {
             match self.cards.iter_mut().find(|c| c.id == h.id) {
                 Some(c) => {
                     c.title = h.title.clone();
-                    c.snippet = h.snippet.clone();
+                    c.body = h.body.clone();
                     c.slot = slot;
                     c.depth = d;
                     c.leaving = false;
@@ -435,7 +460,7 @@ impl Field {
                 None => self.cards.push(Card {
                     id: h.id.clone(),
                     title: h.title.clone(),
-                    snippet: h.snippet.clone(),
+                    body: h.body.clone(),
                     slot,
                     depth: d,
                     leaving: false,
@@ -541,24 +566,25 @@ pub fn linked(body: &str) -> HashSet<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn ms(n: u64) -> Duration {
+    pub(super) fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
-    fn hit(id: &str, score: f64) -> RelatedHit {
+    pub(super) fn hit(id: &str, score: f64) -> RelatedHit {
         RelatedHit {
             id: id.into(),
             title: format!("T{id}"),
             snippet: format!("S{id}"),
+            body: format!("B{id}"),
             score,
         }
     }
-    fn hits(v: &[(&str, f64)]) -> Vec<RelatedHit> {
+    pub(super) fn hits(v: &[(&str, f64)]) -> Vec<RelatedHit> {
         v.iter().map(|(i, s)| hit(i, *s)).collect()
     }
-    fn upd(v: &[(&str, f64)]) -> Update {
+    pub(super) fn upd(v: &[(&str, f64)]) -> Update {
         Update {
             hits: hits(v),
             quiet: false,
@@ -776,49 +802,67 @@ mod tests {
         };
         assert!(spread(FRONT..SLOTS) >= 0.6);
     }
-    /// The share of a card's title band (its top 30%) that is inside the window and not under
-    /// the editor.
-    fn title_band_visible(slot: usize, scale: f64, aspect: f64) -> f64 {
-        let r = card_rect(&slot_pos(slot), scale, aspect);
-        let (x0, y0) = (r.x.max(0.0), r.y.max(0.0));
-        let (x1, y1) = ((r.x + r.w).min(1.0), (r.y + r.h * 0.3).min(1.0));
-        if x1 <= x0 || y1 <= y0 {
-            return 0.0;
+    /// The share of slot `slot`'s title band (its top 30%) that is inside the window and not
+    /// under the editor, the window's own controls (`CHROME`) or, with `stacked`, any card in a
+    /// nearer slot (`scales[i]` is slot i's scale), sampled on a grid.
+    fn title_band_visible(slot: usize, scales: &[f64], aspect: f64, stacked: bool) -> f64 {
+        let rects: Vec<Rect> = (0..=slot)
+            .map(|s| card_rect(&slot_pos(s), scales[s], aspect))
+            .collect();
+        let r = rects[slot];
+        let inside =
+            |q: &Rect, x: f64, y: f64| x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h;
+        let (nx, ny) = (24, 4);
+        let mut seen = 0;
+        for i in 0..nx {
+            for j in 0..ny {
+                let x = r.x + r.w * (i as f64 + 0.5) / nx as f64;
+                let y = r.y + r.h * 0.3 * (j as f64 + 0.5) / ny as f64;
+                let hidden = !(0.0..=1.0).contains(&x)
+                    || !(0.0..=1.0).contains(&y)
+                    || inside(&EDITOR, x, y)
+                    || CHROME.iter().any(|c| inside(c, x, y))
+                    || (stacked && rects[..slot].iter().any(|q| inside(q, x, y)));
+                seen += usize::from(!hidden);
+            }
         }
-        let band = Rect {
-            x: x0,
-            y: y0,
-            w: x1 - x0,
-            h: y1 - y0,
-        };
-        band.uncovered(&EDITOR) / (r.w * r.h * 0.3)
+        seen as f64 / (nx * ny) as f64
+    }
+    /// The scales the field can be in: every card as near as its layer allows, as far, and the
+    /// two mixes (the foreground big and the background small covers the most).
+    fn scale_sets() -> Vec<Vec<f64>> {
+        let (fn_, ff) = (look(0.0).0, look(0.4).0);
+        let (bn, bf) = (look(0.6).0, look(1.0).0);
+        [(fn_, bn), (ff, bf), (fn_, bf), (ff, bn)]
+            .iter()
+            .map(|&(f, b)| (0..SLOTS).map(|s| if s < FRONT { f } else { b }).collect())
+            .collect()
     }
     #[test]
-    fn every_cards_title_band_shows_in_a_1280_by_800_window() {
-        // 1280 x 800: aspect 1.6, the default editor rect. Each card at its nearest and its
-        // farthest size within its layer.
-        for s in 0..SLOTS {
-            let scales: &[f64] = if s < FRONT {
-                &[1.0, look(0.4).0]
-            } else {
-                &[look(0.6).0, look(1.0).0]
-            };
-            for &scale in scales {
-                let seen = title_band_visible(s, scale, 1.6);
-                assert!(
-                    seen >= 0.5,
-                    "slot {s} at scale {scale}: {seen:.2} of the title band"
-                );
+    fn every_cards_title_band_shows_at_the_usual_window_sizes() {
+        // Not under the editor, off the window, under the window's controls or under any card
+        // in front of it: 1280x800, 1920x1080 and 1024x768, every scale combination.
+        for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (1024.0, 768.0)] {
+            for scales in scale_sets() {
+                for s in 0..SLOTS {
+                    let seen = title_band_visible(s, &scales, w / h, true);
+                    assert!(
+                        seen >= 0.5,
+                        "slot {s} at {w}x{h}, scale {}: {seen:.2} of the title band",
+                        scales[s]
+                    );
+                }
             }
         }
     }
     #[test]
-    fn every_cards_title_band_shows_in_other_window_shapes_too() {
-        for aspect in [4.0 / 3.0, 16.0 / 10.0, 16.0 / 9.0, 21.0 / 9.0] {
-            for s in 0..SLOTS {
-                let scale = if s < FRONT { 1.0 } else { look(0.6).0 };
-                let seen = title_band_visible(s, scale, aspect);
-                assert!(seen >= 0.5, "slot {s} at aspect {aspect:.2}: {seen:.2}");
+    fn every_cards_title_band_clears_the_editor_in_other_window_shapes_too() {
+        for aspect in [1.2, 4.0 / 3.0, 16.0 / 10.0, 16.0 / 9.0, 21.0 / 9.0] {
+            for scales in scale_sets() {
+                for s in 0..SLOTS {
+                    let seen = title_band_visible(s, &scales, aspect, false);
+                    assert!(seen >= 0.5, "slot {s} at aspect {aspect:.2}: {seen:.2}");
+                }
             }
         }
     }
@@ -995,7 +1039,8 @@ mod tests {
             t,
         );
         assert!(f.quiet);
-        assert_eq!(f.cards.len(), QUIET_SLOTS);
+        assert_eq!(f.cards.len(), 15, "the 15 background slots");
+        assert_eq!(QUIET_SLOTS, 15);
         assert!(f.cards.iter().all(|c| c.slot >= FRONT && c.depth >= 0.6));
         assert_eq!(slot_of(&f, "r0"), FRONT);
         // Words arrive: the same cards move forward as a ranking, and the field is not quiet.
@@ -1011,7 +1056,7 @@ mod tests {
         assert_eq!(f.cards[0].depth, 0.0);
         assert_eq!(f.cards[1].depth, 0.3);
         assert_eq!(f.cards[1].title, "Tb");
-        assert_eq!(f.cards[1].snippet, "Sb");
+        assert_eq!(f.cards[1].body, "Bb");
     }
 
     // -- freezing --
@@ -1230,13 +1275,14 @@ mod tests {
 
 #[cfg(test)]
 mod style_tests {
+    use super::tests::{ms, upd};
     use super::*;
 
     fn card(slot: usize, depth: f64, leaving: bool) -> Card {
         Card {
             id: "c".into(),
             title: "t".into(),
-            snippet: "s".into(),
+            body: "s".into(),
             slot,
             depth,
             leaving,
@@ -1292,5 +1338,63 @@ mod style_tests {
         assert!(css.contains("opacity: 0.25"), "{css}");
         let css = card_style(&card(7, 1.0, false), false);
         assert!(css.contains("opacity: 0.45"), "{css}");
+    }
+
+    // -- boundaries found by mutation testing --
+
+    #[test]
+    fn a_query_of_exactly_the_byte_limit_is_not_cut() {
+        let mut words = vec!["x".repeat(18); 199];
+        words.push("y".repeat(19));
+        let body = words.join(" ");
+        let q = query_text(&body, body.len(), "");
+        assert_eq!(q.text.len(), 3800);
+        assert_eq!(q.words, 200);
+    }
+    #[test]
+    fn a_title_alone_over_the_byte_limit_drops_every_body_word_and_stops() {
+        let title = vec!["t".repeat(150); 30].join(" ");
+        let q = query_text("a b c", 5, &title);
+        assert_eq!(q.words, 0);
+        assert!(q.text.starts_with("ttt"));
+    }
+    #[test]
+    fn slots_have_fixed_tilts() {
+        assert_eq!(slot_pos(0).tilt, -2.5);
+        assert_eq!(slot_pos(1).tilt, -0.5);
+        assert_eq!(slot_pos(2).tilt, 1.5);
+    }
+    #[test]
+    fn a_card_is_five_by_three_in_pixels() {
+        let p = Pos {
+            x: 0.5,
+            y: 0.1,
+            tilt: 0.0,
+        };
+        let r = card_rect(&p, 0.5, 1.6);
+        assert!((r.w - 0.11).abs() < 1e-9, "{r:?}");
+        assert!((r.h - 0.11 * 0.6 * 1.6).abs() < 1e-9, "{r:?}");
+        assert!((r.x - 0.445).abs() < 1e-9 && r.y == 0.1);
+    }
+    #[test]
+    fn a_leaving_card_is_not_given_a_new_exit_time_by_later_rankings() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 9.0)]), t);
+        f.apply(upd(&[("a", 10.0)]), t + ms(1000));
+        f.apply(upd(&[("a", 10.0)]), t + ms(1300));
+        f.prune(t + ms(1400));
+        assert_eq!(f.cards.len(), 1, "b left at 1000 and is gone at 1400");
+    }
+    #[test]
+    fn a_commit_hands_a_vanished_focus_to_the_best_card_and_keeps_a_present_one() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 8.0)]), t);
+        f.focus = Some("b".into());
+        f.commit(upd(&[("a", 10.0), ("b", 8.0)]), t);
+        assert_eq!(f.focus.as_deref(), Some("b"));
+        f.commit(upd(&[("a", 10.0)]), t);
+        assert_eq!(f.focus.as_deref(), Some("a"));
     }
 }

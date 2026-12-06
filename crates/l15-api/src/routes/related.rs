@@ -1,4 +1,4 @@
-//! `GET /related?text=..&exclude=<id>&limit=<n>` -> `[{id, title, snippet, score}, ...]`, the cards that
+//! `GET /related?text=..&exclude=<id>&limit=<n>[&include_body=1]` -> `[{id, title, snippet, score[, body]}, ...]`, the cards that
 //! best connect to `text` (typically what the user is writing), best first. An OR search: any
 //! word may match, rarer and more words rank higher. `exclude` (usually the card being edited)
 //! never appears. `limit` defaults to 10 and is clamped to 1..=50. `text` over 4 KiB is a 400.
@@ -7,6 +7,7 @@ use axum::{
     Json,
     extract::{Query, State},
 };
+use l15_core::BODY_LIMIT;
 use l15_store::related_words;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +26,10 @@ pub struct Params {
     pub exclude: String,
     #[serde(default = "default_limit")]
     pub limit: usize,
+    /// `1` or `true`: each hit also carries `body`, the card's visible text cut at
+    /// [`BODY_LIMIT`] characters (see `l15_core::visible_excerpt`).
+    #[serde(default)]
+    pub include_body: Option<String>,
 }
 
 fn default_limit() -> usize {
@@ -41,17 +46,22 @@ pub async fn handler(
         )));
     }
     let limit = p.limit.clamp(1, 50);
+    let with_body = matches!(p.include_body.as_deref(), Some("1" | "true"));
     let words = related_words(&p.text);
     let mut out = Vec::new();
     for hit in st.store.related(&p.text, &p.exclude, limit).await? {
         // A card can vanish between the search and the load; skip it rather than fail.
         if let Some(card) = load_card(st.store.as_ref(), &hit.id).await? {
-            out.push(json!({
+            let mut item = json!({
                 "id": hit.id,
                 "title": card.title(),
                 "snippet": snippet(&card.body(), &words),
                 "score": hit.score,
-            }));
+            });
+            if with_body {
+                item["body"] = json!(l15_core::visible_excerpt(&card.body(), BODY_LIMIT));
+            }
+            out.push(item);
         }
     }
     Ok(Json(Value::Array(out)))

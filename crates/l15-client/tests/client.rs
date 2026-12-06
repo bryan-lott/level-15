@@ -92,6 +92,10 @@ async fn related_finds_cards_sharing_words_and_honors_exclude_and_limit() {
         "{hits:?}"
     );
     assert_eq!(c.related(text, "", 10).await.unwrap().len(), 3);
+    // Asked for, the hits carry the visible body; otherwise it is empty.
+    let hits = c.related_with_bodies(text, &me, 10).await.unwrap();
+    assert_eq!(hits[0].body, "a bright quasar and a nebula");
+    assert_eq!(c.related(text, &me, 10).await.unwrap()[0].body, "");
     assert_eq!(c.related(text, "", 1).await.unwrap().len(), 1);
     assert!(c.related("", "", 10).await.unwrap().is_empty());
     // The server's 4 KiB cap comes back as an error, not a panic or an empty list.

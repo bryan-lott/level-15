@@ -24,7 +24,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 #[macro_export]
 macro_rules! harness {
     ($name:expr) => {
-        match $crate::Harness::start($name) {
+        $crate::harness!($name, $crate::Options::default())
+    };
+    ($name:expr, $opts:expr) => {
+        match $crate::Harness::start_with($name, $opts) {
             Ok(h) => Some(h),
             Err($crate::Unavailable(why)) => {
                 // scripts/uitest.sh (and so CI) sets this: a run that tests nothing must fail.
@@ -55,6 +58,41 @@ pub struct Element {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// Layout measurements of a card, when the harness was started with
+    /// [`Options::metrics`] (see `SNAPSHOT_JS`: body text, line height, rule spacing, line
+    /// rectangles, room left under the text).
+    #[serde(default)]
+    pub m: Option<CardMetrics>,
+    /// A card's computed `transition-duration`.
+    #[serde(default)]
+    pub transition: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CardMetrics {
+    pub body: String,
+    /// Line height and spacing of the ruled lines, in layout pixels.
+    pub lh: f64,
+    pub rule: f64,
+    pub font: f64,
+    /// `[top, bottom]` of each line of text, relative to the top of the body.
+    pub lines: Vec<[f64; 2]>,
+    /// Space between the end of the text and the bottom of the card.
+    pub room: f64,
+    /// Height of the body box (a card in the background clips it to a line or two).
+    pub ch: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// How to start a [`Harness`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// The desktop's animations setting is off (what `prefers-reduced-motion` follows).
+    pub reduced_motion: bool,
+    /// Measure the cards layout in every snapshot ([`Element::m`]); it costs time
+    /// per snapshot, so only the tests that read it ask.
+    pub metrics: bool,
 }
 
 impl Element {
@@ -100,6 +138,9 @@ pub struct State {
     /// The search query the app has taken in (and listed the hits of).
     #[serde(default)]
     pub query: String,
+    /// The page matches `prefers-reduced-motion: reduce`.
+    #[serde(default)]
+    pub reduced_motion: bool,
     pub elements: Vec<Element>,
 }
 
@@ -169,6 +210,7 @@ pub struct Harness {
     dir: PathBuf,
     /// Spawn order; killed in reverse.
     children: Vec<(&'static str, Child)>,
+    opts: Options,
 }
 
 fn workspace_root() -> PathBuf {
@@ -252,6 +294,11 @@ fn wait_for_line(file: &Path, needle: &str, child: &mut Child) -> Result<String,
 impl Harness {
     /// Start Xvfb, an in-memory API and the app, and wait for the window's first snapshot.
     pub fn start(name: &str) -> Result<Harness, Unavailable> {
+        Self::start_with(name, Options::default())
+    }
+
+    /// [`Harness::start`] with `opts`.
+    pub fn start_with(name: &str, opts: Options) -> Result<Harness, Unavailable> {
         for tool in ["Xvfb", "xdotool"] {
             if !have_tool(tool) {
                 return Err(Unavailable(format!("{tool} is not installed")));
@@ -274,6 +321,7 @@ impl Harness {
             state_file: dir.join("state.json"),
             dir,
             children: vec![],
+            opts,
         };
         // `h` owns the children from here on: an early return or panic kills them (Drop).
         // Past this point the tools exist, so a failure is a bug (in the app or the harness),
@@ -432,6 +480,19 @@ impl Harness {
 
     fn start_app(&mut self, bin: &Path) -> Result<(), Unavailable> {
         let mut cmd = Command::new(bin);
+        if self.opts.metrics {
+            cmd.env("L15_UITEST_METRICS", "1");
+        }
+        if self.opts.reduced_motion {
+            // WebKitGTK's `prefers-reduced-motion` follows GTK's animations setting.
+            let gtk = self.dir.join("config/gtk-3.0");
+            fs::create_dir_all(&gtk).map_err(|e| Unavailable(format!("gtk config dir: {e}")))?;
+            fs::write(
+                gtk.join("settings.ini"),
+                "[Settings]\ngtk-enable-animations=false\n",
+            )
+            .map_err(|e| Unavailable(format!("gtk settings: {e}")))?;
+        }
         cmd.args(["--api", &self.api_url])
             .env("DISPLAY", &self.display)
             .env("GDK_BACKEND", "x11")

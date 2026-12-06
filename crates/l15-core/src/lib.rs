@@ -480,13 +480,28 @@ fn show_wiki_links(s: &str) -> String {
     out
 }
 
-/// The number of characters (Unicode scalar values) a reader sees in a Markdown card body:
-/// Markdown syntax (`#`, `*`, `_`, backticks, list markers, link URLs) is not counted, a link
-/// counts as its text, `[[id|label]]` as its label and `[[id]]` as the id, inline and fenced code
-/// as their content, and every run of whitespace (including line and paragraph breaks) as one
-/// character; leading and trailing whitespace not at all. The soft limit for a card body is
-/// [`BODY_LIMIT`] of these.
+/// The number of characters (Unicode scalar values) a reader sees in a Markdown card body (see
+/// [`visible_text`]). The soft limit for a card body is [`BODY_LIMIT`] of these.
 pub fn visible_len(markdown: &str) -> usize {
+    visible_text(markdown).chars().count()
+}
+
+/// [`visible_text`] cut to at most `max` characters; a longer text ends in `…` after its first
+/// `max` characters.
+pub fn visible_excerpt(markdown: &str, max: usize) -> String {
+    let text = visible_text(markdown);
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
+    }
+}
+
+/// What a reader sees of a Markdown card body, as plain text: Markdown syntax (`#`, `*`, `_`,
+/// backticks, list markers, link URLs) is dropped, a link shows as its text, `[[id|label]]` as
+/// its label and `[[id]]` as the id, inline and fenced code as their content, and every run of
+/// whitespace (including line and paragraph breaks) becomes one space; leading and trailing
+/// whitespace is dropped.
+pub fn visible_text(markdown: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser};
     let mut seen = String::new();
     let mut text = String::new(); // adjacent plain text, so a `[[a|b]]` split by the parser is whole
@@ -505,11 +520,7 @@ pub fn visible_len(markdown: &str) -> usize {
         }
     }
     seen.push_str(&show_wiki_links(&text));
-    seen.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .count()
+    seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A title's visible length: its characters, whitespace runs as one, ends trimmed.
@@ -530,6 +541,27 @@ pub const TITLE_LIMIT: usize = 80;
 mod visible_tests {
     use super::*;
 
+    #[test]
+    fn visible_text_is_what_a_reader_sees_on_one_line() {
+        assert_eq!(
+            visible_text("# Hi\n\n**bold** [a link](http://x.y)\n- one\n- two"),
+            "Hi bold a link one two"
+        );
+        assert_eq!(
+            visible_text("see [[7|Seven]] and `code`"),
+            "see Seven and code"
+        );
+        assert_eq!(visible_text("  \n "), "");
+    }
+    #[test]
+    fn an_excerpt_is_cut_at_max_characters_with_an_ellipsis() {
+        assert_eq!(visible_excerpt("abcdef", 6), "abcdef");
+        assert_eq!(visible_excerpt("abcdef", 5), "abcde…");
+        assert_eq!(visible_excerpt("abcdef", 0), "…");
+        assert_eq!(visible_excerpt("", 0), "");
+        assert_eq!(visible_excerpt("ééé", 2), "éé…");
+        assert_eq!(visible_excerpt("a\n\nb", 3), "a b");
+    }
     #[test]
     fn plain_text_counts_its_characters_and_collapses_whitespace() {
         assert_eq!(visible_len("hello world"), 11);

@@ -954,6 +954,7 @@ mod field_tests {
                 id: id.to_string(),
                 title: id.to_string(),
                 snippet: String::new(),
+                body: String::new(),
                 score: 10.0 - i as f64 * 3.0,
             })
             .collect();
@@ -1087,6 +1088,7 @@ mod field_tests {
                     id: "z".into(),
                     title: "z".into(),
                     snippet: String::new(),
+                    body: String::new(),
                     score: 1.0,
                 }],
                 quiet: false,
