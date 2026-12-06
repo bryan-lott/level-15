@@ -286,10 +286,19 @@ impl Harness {
             for f in ["xvfb.log", "api.log", "app.log"] {
                 let _ = fs::copy(h.dir.join(f), keep.join(f));
             }
+            // Was the display still there when the app gave up? (Tells an X problem from an app one.)
+            let xvfb_alive = h
+                .children
+                .iter()
+                .find(|(w, _)| *w == "xvfb")
+                .map(|(_, c)| Path::new(&format!("/proc/{}", c.id())).exists());
             panic!(
-                "{} failed to start: {} (logs: {})",
+                "{} failed to start: {} (display {}: answers={}, xvfb alive={:?}; logs: {})",
                 h.name,
                 e.0,
+                h.display,
+                h.display_answers(),
+                xvfb_alive,
                 keep.display()
             )
         };
@@ -379,7 +388,28 @@ impl Harness {
                 panic!("Xvfb reported no display number: {log}")
             });
         self.display = format!(":{n}");
+        // A reported number doesn't prove the server answers yet: wait until a client gets in.
+        let t0 = Instant::now();
+        while !self.display_answers() {
+            if self.children[i].1.try_wait().ok().flatten().is_some() || t0.elapsed() > TIMEOUT {
+                return Err(Unavailable(format!(
+                    "Xvfb on {} never answered",
+                    self.display
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         Ok(())
+    }
+
+    /// Does our display accept a client connection right now?
+    fn display_answers(&self) -> bool {
+        Command::new("timeout")
+            .args(["5", "xdotool", "getdisplaygeometry"])
+            .env("DISPLAY", &self.display)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     fn start_api(&mut self, bin: &Path) -> Result<(), Unavailable> {
