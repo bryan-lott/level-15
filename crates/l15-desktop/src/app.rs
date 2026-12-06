@@ -55,6 +55,16 @@ const INSTALL_JS: &str = r#"
     };
     document.addEventListener('click', link, true);
     document.addEventListener('auxclick', link, true);
+    // Shortcuts. On the document, not on a component: with nothing focused (after a click on
+    // the list, or at start) key events go to <body>, which is outside every component. The
+    // letters must match `state::App::key`, which decides what they do; they are listed here
+    // because `preventDefault` has to happen before the event reaches Rust.
+    document.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !/^[ns]$/i.test(e.key)) return;
+      e.preventDefault();
+      dioxus.send({ k: 'key', key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey,
+                    meta: e.metaKey });
+    }, true);
   }
 "#;
 
@@ -73,6 +83,14 @@ enum Dom {
     },
     #[serde(rename = "link")]
     Link { href: String },
+    #[serde(rename = "key")]
+    Key {
+        key: String,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    },
 }
 
 /// Reads the textarea: [epoch, input events so far, value, selection start and end (UTF-16),
@@ -307,21 +325,20 @@ async fn forward_dom(ui: Coroutine<Msg>) {
                 sel: Some((s, e)),
             },
             Dom::Link { href } => Msg::Link(href),
+            Dom::Key {
+                key,
+                ctrl,
+                alt,
+                shift,
+                meta,
+            } => Msg::Key(KeyInput {
+                key,
+                ctrl,
+                alt,
+                shift,
+                meta,
+            }),
         });
-    }
-}
-
-fn key_input(e: &KeyboardEvent) -> KeyInput {
-    let m = e.modifiers();
-    KeyInput {
-        key: match e.key() {
-            Key::Character(c) => c,
-            other => other.to_string(),
-        },
-        ctrl: m.contains(Modifiers::CONTROL),
-        alt: m.contains(Modifiers::ALT),
-        shift: m.contains(Modifiers::SHIFT),
-        meta: m.contains(Modifiers::META),
     }
 }
 
@@ -366,13 +383,6 @@ fn Root() -> Element {
     rsx! {
         div {
             class: "app",
-            onkeydown: move |e| {
-                let k = key_input(&e);
-                if !view.read().key(&k).is_empty() {
-                    e.prevent_default();
-                    ui.send(Msg::Key(k));
-                }
-            },
             div { class: "side",
                 div { class: "top",
                     input {
