@@ -3279,6 +3279,7 @@ name = "l15-uitest"
 version = "0.1.0"
 dependencies = [
  "l15-client",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

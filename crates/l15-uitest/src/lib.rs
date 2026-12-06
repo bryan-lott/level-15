@@ -169,15 +169,38 @@ fn binary(env: &str) -> Result<PathBuf, Unavailable> {
     }
 }
 
+/// Make the child get SIGKILL when the thread that spawned it ends, so a test run that is
+/// itself killed (Drop never runs) cannot leave an Xvfb, API or app window behind. Harnesses
+/// are created and dropped on the test's own thread, which outlives them.
+fn die_with_parent(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs in the forked child before exec and only calls `prctl`, which is
+    // async-signal-safe; it allocates nothing and touches no locks.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The first complete (newline-terminated) line of `text` containing `needle`. A line without
+/// its newline may still be being written: reading `http://127.` of a half-written address
+/// made the app reject it and exit.
+fn complete_line(text: &str, needle: &str) -> Option<String> {
+    text.split_inclusive('\n')
+        .filter_map(|l| l.strip_suffix('\n'))
+        .find(|l| l.contains(needle))
+        .map(str::to_string)
+}
+
 fn wait_for_line(file: &Path, needle: &str, child: &mut Child) -> Result<String, String> {
     let t0 = Instant::now();
     while t0.elapsed() < TIMEOUT {
-        if let Some(l) = fs::read_to_string(file)
-            .unwrap_or_default()
-            .lines()
-            .find(|l| l.contains(needle))
-        {
-            return Ok(l.to_string());
+        if let Some(l) = complete_line(&fs::read_to_string(file).unwrap_or_default(), needle) {
+            return Ok(l);
         }
         if let Ok(Some(st)) = child.try_wait() {
             return Err(format!("exited early ({st})"));
@@ -222,6 +245,7 @@ impl Harness {
     }
 
     fn spawn(&mut self, what: &'static str, mut cmd: Command) -> Result<usize, Unavailable> {
+        die_with_parent(&mut cmd);
         let log = fs::File::create(self.dir.join(format!("{what}.log")))
             .map_err(|e| Unavailable(e.to_string()))?;
         cmd.stdin(Stdio::null())
@@ -314,24 +338,42 @@ impl Harness {
             .env_remove("L15_SELFTEST");
         let i = self.spawn("app", cmd)?;
         let pid = self.children[i].1.id();
-        let out = Command::new("xdotool")
-            .args([
-                "search",
-                "--sync",
-                "--onlyvisible",
-                "--pid",
-                &pid.to_string(),
-            ])
-            .env("DISPLAY", &self.display)
-            .output()
-            .map_err(|e| Unavailable(format!("xdotool search: {e}")))?;
-        let ids = String::from_utf8_lossy(&out.stdout);
-        let Some(win) = ids.lines().find(|l| !l.trim().is_empty()) else {
-            let log = fs::read_to_string(self.dir.join("app.log")).unwrap_or_default();
-            return Err(Unavailable(format!("the app opened no window: {log}")));
+        // Poll rather than `search --sync`, which waits forever if the app has already exited.
+        let t0 = Instant::now();
+        let win = loop {
+            let log = || fs::read_to_string(self.dir.join("app.log")).unwrap_or_default();
+            if let Ok(Some(st)) = self.children[i].1.try_wait() {
+                return Err(Unavailable(format!("the app exited ({st}): {}", log())));
+            }
+            if t0.elapsed() > TIMEOUT {
+                return Err(Unavailable(format!("the app opened no window: {}", log())));
+            }
+            let out = Command::new("xdotool")
+                .args(["search", "--onlyvisible", "--pid", &pid.to_string()])
+                .env("DISPLAY", &self.display)
+                .output()
+                .map_err(|e| Unavailable(format!("xdotool search: {e}")))?;
+            let ids = String::from_utf8_lossy(&out.stdout).into_owned();
+            if let Some(w) = ids.lines().map(str::trim).find(|l| !l.is_empty()) {
+                break w.to_string();
+            }
+            std::thread::sleep(Duration::from_millis(20));
         };
-        self.window = win.trim().to_string();
-        self.xdotool(&["windowfocus", "--sync", &self.window.clone()]);
+        self.window = win;
+        // Without a window manager `windowfocus --sync` can wait forever for an event that
+        // never comes: set focus, then poll until the X server reports it.
+        let t0 = Instant::now();
+        loop {
+            self.xdotool(&["windowfocus", &self.window.clone()]);
+            if self.xdotool(&["getwindowfocus"]).trim() == self.window {
+                break;
+            }
+            assert!(
+                t0.elapsed() < TIMEOUT,
+                "the app window never got the input focus"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.wait_for("the first snapshot", |s| s.n > 0);
         Ok(())
     }
@@ -384,7 +426,10 @@ impl Harness {
     // ---- acting ----------------------------------------------------------------------
 
     fn xdotool(&self, args: &[&str]) -> String {
-        let out = Command::new("xdotool")
+        // `timeout`: an xdotool that blocks (e.g. on a dead window) fails the test instead.
+        let out = Command::new("timeout")
+            .arg("10")
+            .arg("xdotool")
             .args(args)
             .env("DISPLAY", &self.display)
             .output()
@@ -507,5 +552,62 @@ impl Drop for Harness {
             let _ = fs::remove_file(format!("/tmp/.X11-unix/X{n}"));
             let _ = fs::remove_file(format!("/tmp/.X{n}-lock"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_dies_when_the_thread_that_spawned_it_ends() {
+        let pid = std::thread::spawn(|| {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            die_with_parent(&mut cmd);
+            let child = cmd.spawn().unwrap();
+            let pid = child.id();
+            std::mem::forget(child); // no wait/kill from us: only the death signal may end it
+            pid
+        })
+        .join()
+        .unwrap();
+        let t0 = Instant::now();
+        // Gone, or a zombie (reaped by no one in a test): either way no longer running.
+        let running = || {
+            fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')')
+                        .map(|x| x.1.trim_start().starts_with(['S', 'R']))
+                })
+                .unwrap_or(false)
+        };
+        while running() && t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let still = running();
+        if still {
+            // SAFETY: plain kill(2) on the pid we spawned, to not leave it behind.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        assert!(!still, "child {pid} outlived the thread that spawned it");
+    }
+
+    #[test]
+    fn a_line_still_being_written_is_not_read() {
+        let partial = "level-15 API on http://127.";
+        assert_eq!(complete_line(partial, "API on http://"), None);
+        let done = "level-15 API on http://127.0.0.1:43005 (store: mem)\n";
+        assert_eq!(
+            complete_line(done, "API on http://").as_deref(),
+            Some("level-15 API on http://127.0.0.1:43005 (store: mem)")
+        );
+        let two = "warming up\nlevel-15 API on http://[::1]:7\nmore";
+        assert_eq!(
+            complete_line(two, "API on").as_deref(),
+            Some("level-15 API on http://[::1]:7")
+        );
+        assert_eq!(complete_line("a\nb\n", "zzz"), None);
     }
 }
