@@ -17,7 +17,7 @@ pub const FRONT: usize = 5;
 /// A quiet field (nothing to go on yet): the most recent cards, background slots only.
 pub const QUIET_SLOTS: usize = SLOTS - FRONT;
 /// Ask again this long after typing stops, but at least this often while it goes on.
-pub const DEBOUNCE: Duration = Duration::from_millis(250);
+pub const DEBOUNCE: Duration = Duration::from_millis(400);
 pub const MAX_INTERVAL: Duration = Duration::from_millis(1500);
 /// How long cards take to slide, rescale and fade (CSS `--move`); a leaving card is kept this long.
 pub const MOVE: Duration = Duration::from_millis(400);
@@ -374,11 +374,40 @@ impl Field {
         v.into_iter().map(|c| c.id.clone()).collect()
     }
 
+    /// Show `u` while the user is still typing. A card sliding under the fingers makes every
+    /// keystroke wait for a frame, so unless the foreground cards would change, `u` waits for
+    /// the ranking asked for when typing pauses (which replaces it).
+    pub fn apply_while_typing(&mut self, u: Update, now: Instant) {
+        if self.front_changes(&u) {
+            self.apply(u, now);
+        } else {
+            self.queued = Some(u);
+        }
+    }
+
+    /// Would `u` put different cards in the foreground slots?
+    fn front_changes(&self, u: &Update) -> bool {
+        if u.quiet || self.quiet {
+            return true;
+        }
+        let now = self.ids();
+        let next: Vec<&str> = order(&now, &u.hits, MARGIN, SLOTS)
+            .into_iter()
+            .map(|i| u.hits[i].id.as_str())
+            .collect();
+        let front = |ids: &[&str]| -> HashSet<String> {
+            ids.iter().take(FRONT).map(|s| s.to_string()).collect()
+        };
+        let now: Vec<&str> = now.iter().map(String::as_str).collect();
+        front(&now) != front(&next)
+    }
+
     /// Show `u` now, or after the mouse has left if the field is frozen.
     pub fn apply(&mut self, u: Update, now: Instant) {
         if self.frozen() {
             self.queued = Some(u);
         } else {
+            self.queued = None;
             self.commit(u, now);
         }
     }
@@ -517,6 +546,11 @@ impl Scheduler {
         }
         let (first, last) = (self.first?, self.last?);
         Some((last + DEBOUNCE).min(first + MAX_INTERVAL))
+    }
+
+    /// A change was seen less than `DEBOUNCE` ago: the user is still typing.
+    pub fn typing(&self, now: Instant) -> bool {
+        self.last.is_some_and(|l| now < l + DEBOUNCE)
     }
 
     /// Start the request if it is due: returns its number.
@@ -1174,15 +1208,100 @@ pub(super) mod tests {
         assert_eq!(s.due(), None);
     }
     #[test]
-    fn a_request_is_due_250_ms_after_typing_stops() {
+    fn a_request_is_due_400_ms_after_typing_stops() {
         let t = Instant::now();
         let mut s = Scheduler::default();
         s.touch(t);
-        assert_eq!(s.due(), Some(t + ms(250)));
+        assert_eq!(s.due(), Some(t + ms(400)));
         s.touch(t + ms(100));
-        assert_eq!(s.due(), Some(t + ms(350)));
-        assert_eq!(s.start(t + ms(349)), None);
-        assert_eq!(s.start(t + ms(350)), Some(1));
+        assert_eq!(s.due(), Some(t + ms(500)));
+        assert_eq!(s.start(t + ms(499)), None);
+        assert_eq!(s.start(t + ms(500)), Some(1));
+    }
+    #[test]
+    fn typing_is_a_change_less_than_the_debounce_ago() {
+        let t = Instant::now();
+        let mut s = Scheduler::default();
+        assert!(!s.typing(t), "nothing changed yet");
+        s.touch(t);
+        assert!(s.typing(t + ms(399)));
+        assert!(!s.typing(t + ms(400)));
+        s.touch(t + ms(450));
+        assert!(s.typing(t + ms(500)));
+        let n = s.start(t + ms(850)).unwrap();
+        assert!(!s.typing(t + ms(850)), "a request answers what was typed");
+        s.finish(n);
+    }
+    #[test]
+    fn while_typing_a_ranking_that_keeps_the_foreground_waits() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 9.0), ("c", 3.0)]), t);
+        // Same foreground cards, only the scores moved: nothing slides under the fingers.
+        f.apply_while_typing(upd(&[("a", 10.0), ("b", 9.0), ("c", 5.0)]), t);
+        assert!(f.has_queued());
+        assert_eq!(f.cards[2].depth, depth(3.0, 10.0, 2));
+        // The ranking asked for after the pause replaces the waiting one, and shows.
+        f.apply(upd(&[("a", 10.0), ("b", 9.0), ("c", 6.0)]), t + ms(400));
+        assert!(!f.has_queued());
+        assert_eq!(f.cards[2].depth, depth(6.0, 10.0, 2));
+    }
+    #[test]
+    fn while_typing_a_new_foreground_card_shows_at_once() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        let old: Vec<(String, f64)> = (0..6).map(|i| (format!("o{i}"), 10.0 - i as f64)).collect();
+        let old: Vec<(&str, f64)> = old.iter().map(|(a, b)| (a.as_str(), *b)).collect();
+        f.apply(upd(&old), t);
+        f.apply_while_typing(
+            upd(&[
+                ("n", 30.0),
+                ("o0", 10.0),
+                ("o1", 9.0),
+                ("o2", 8.0),
+                ("o3", 7.0),
+            ]),
+            t,
+        );
+        assert!(!f.has_queued());
+        assert!(f.ids().contains(&"n".to_string()));
+        assert_eq!(slot_of(&f, "n"), 0);
+    }
+    #[test]
+    fn while_typing_a_swap_inside_the_foreground_waits() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 5.0)]), t);
+        f.apply_while_typing(upd(&[("b", 10.0), ("a", 5.0)]), t);
+        // Same five cards in front, different order: depth changes but nobody enters or leaves.
+        assert!(f.has_queued());
+        assert_eq!(slot_of(&f, "a"), 0);
+    }
+    #[test]
+    fn a_quiet_ranking_shows_even_while_typing() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0)]), t);
+        let mut q = upd(&[("r", 1.0)]);
+        q.quiet = true;
+        f.apply_while_typing(q, t);
+        assert!(!f.has_queued());
+        assert!(f.quiet);
+    }
+    #[test]
+    fn a_ranking_shown_after_a_held_one_drops_the_held_one() {
+        let t = Instant::now();
+        let mut f = Field::default();
+        f.apply(upd(&[("a", 10.0), ("b", 9.0)]), t);
+        f.apply_while_typing(upd(&[("a", 10.0), ("b", 8.0)]), t);
+        f.apply(upd(&[("a", 10.0), ("b", 7.0)]), t + ms(400));
+        f.set_hover(true, t + ms(450));
+        f.set_hover(false, t + ms(460));
+        assert_eq!(
+            f.cards[1].depth,
+            depth(7.0, 10.0, 1),
+            "the stale one stayed dropped"
+        );
     }
     #[test]
     fn continuous_typing_is_asked_about_every_1500_ms() {
@@ -1214,24 +1333,24 @@ pub(super) mod tests {
         let t = Instant::now();
         let mut s = Scheduler::default();
         s.touch(t);
-        let n = s.start(t + ms(300)).unwrap();
+        let n = s.start(t + ms(400)).unwrap();
         s.touch(t + ms(400));
         assert_eq!(s.due(), None, "one is out");
         assert_eq!(s.start(t + ms(5000)), None);
         assert!(s.finish(n));
         assert_eq!(
             s.due(),
-            Some(t + ms(650)),
+            Some(t + ms(800)),
             "the change made meanwhile is still wanted"
         );
-        assert_eq!(s.start(t + ms(650)), Some(n + 1));
+        assert_eq!(s.start(t + ms(800)), Some(n + 1));
     }
     #[test]
     fn an_answer_is_accepted_once() {
         let t = Instant::now();
         let mut s = Scheduler::default();
         s.touch(t);
-        let n = s.start(t + ms(300)).unwrap();
+        let n = s.start(t + ms(400)).unwrap();
         assert!(s.finish(n));
         assert!(!s.finish(n));
     }
@@ -1240,11 +1359,11 @@ pub(super) mod tests {
         let t = Instant::now();
         let mut s = Scheduler::default();
         s.touch(t);
-        let old = s.start(t + ms(300)).unwrap();
+        let old = s.start(t + ms(400)).unwrap();
         s.invalidate();
         assert_eq!(s.in_flight(), None);
-        s.touch(t + ms(310));
-        let new = s.start(t + ms(600)).unwrap();
+        s.touch(t + ms(410));
+        let new = s.start(t + ms(900)).unwrap();
         assert!(!s.finish(old), "stale");
         assert_eq!(s.in_flight(), Some(new), "the newer request is untouched");
         assert!(s.finish(new));
@@ -1254,7 +1373,7 @@ pub(super) mod tests {
         let t = Instant::now();
         let mut s = Scheduler::default();
         s.touch(t);
-        let old = s.start(t + ms(300)).unwrap();
+        let old = s.start(t + ms(400)).unwrap();
         s.invalidate();
         assert!(!s.finish(old));
     }

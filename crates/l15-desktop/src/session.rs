@@ -195,7 +195,11 @@ impl Session {
         }
         match res {
             Ok(u) => {
-                self.app.field.apply(u, now);
+                if self.field_sched.typing(now) {
+                    self.app.field.apply_while_typing(u, now);
+                } else {
+                    self.app.field.apply(u, now);
+                }
                 self.recovered(Fault::Related);
             }
             Err(e) => self.fail(Fault::Related, format!("related cards failed: {e}")),
