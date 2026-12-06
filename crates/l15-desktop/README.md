@@ -33,6 +33,12 @@ after a peer edit, `execCommand('undo')` does **not** remove text the user typed
 undo history as lost at a remote merge (even with `setRangeText`). Also not in v1: syntax highlighting
 (the CodeMirror island from spike 002 is the drop-in for that).
 
+## The field of index cards
+
+20 cards behind the editor (`src/field.rs`, pure and unit-tested): the text around the caret (current and previous paragraph, 300 words, plus the title) goes to `GET /related`; relative score sets depth (scale 1.0..0.6, opacity, z-order); 5 foreground slots in the gutters beside the editor, 15 background slots whose title strip always shows. Same ranking, same places. Cards slide/rescale/fade with CSS `transform`/`opacity` (400 ms; `prefers-reduced-motion`: 150 ms crossfade). Re-rank: 250 ms debounce, at least every 1.5 s while typing, one request at a time (awaited beside the actor loop, never in front of input), stale answers dropped, 15% hysteresis, frozen while the mouse is over the field or the keyboard is in it. Click opens a card; the `link` button or Ctrl-click inserts `[[id]]` at the caret; `Esc` (not during IME, not in title/search) moves focus to the field, arrows walk the cards, Enter opens, `l` links, any other key returns to the editor. Search lives in an overlay (Ctrl-K or `/`, Esc closes; Enter opens the first hit) so the field can fill the window; the Markdown preview is hidden until Ctrl-P. Counters: body 600 / title 80 visible characters (`l15_core::visible_len`), soft only.
+
+Timing tests: `L15_PERF=1 UITEST_RELEASE=1 UITEST_THREADS=1 scripts/uitest.sh --test perf` (not yet reliable, see handoff).
+
 ## Layout
 
 | file | what |

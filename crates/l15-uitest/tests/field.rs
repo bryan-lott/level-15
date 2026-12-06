@@ -46,7 +46,7 @@ async fn typing_a_word_from_card_b_brings_b_to_the_foreground() {
     let s = if own(&s) {
         s
     } else {
-        h.wait_for("the open card gone from its own field", &own)
+        h.wait_for("the open card gone from its own field", own)
     };
     assert!(own(&s), "the open card is not in its own field");
 
@@ -510,4 +510,36 @@ async fn screenshot_of_the_field_with_the_editor_over_it() {
     let png = h.artifact("field-with-editor.png");
     assert!(h.screenshot(&png), "needs ImageMagick's `import`");
     eprintln!("screenshot: {}", png.display());
+}
+
+/// The body counter turns red past 600 visible characters, and everything typed is still saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_past_600_visible_characters_turns_the_counter_red_and_saves_everything() {
+    let Some(h) = harness!("counter_over_limit") else {
+        return;
+    };
+    let client = h.client();
+    let a = client.create("Long card", "").await.unwrap();
+    start_writing(&h, "Long card");
+    h.wait_for("a quiet counter", |s| {
+        s.element("count").and_then(|c| c.attr("level")) == Some("count")
+    });
+    let text = "abcdefgh ".repeat(72); // 647 visible characters once the last space is trimmed
+    h.type_text(&text);
+    let s = h.wait_for("the counter red with the overflow", |s| {
+        s.element("count")
+            .is_some_and(|c| c.attr("level") == Some("count over") && c.text.contains("+47"))
+    });
+    assert!(
+        s.element("count").unwrap().text.starts_with("647 / 600"),
+        "{:?}",
+        s.element("count").map(|c| &c.text)
+    );
+    let saved = h
+        .until("all of it on the server", || async {
+            let c = client.get(&a).await.ok()?;
+            (c.body == text).then_some(c)
+        })
+        .await;
+    assert_eq!(saved.body.len(), text.len(), "nothing was truncated");
 }

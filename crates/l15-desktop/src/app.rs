@@ -11,7 +11,7 @@ use l15_client::{Client, Error};
 use l15_desktop::field::{self, Update};
 use l15_desktop::md;
 use l15_desktop::session::{Session, field_fetch};
-use l15_desktop::state::{App as State, Cmd, KeyInput, Msg};
+use l15_desktop::state::{App as State, Cmd, Fill, KeyInput, Msg, fill};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -499,6 +499,12 @@ fn Root() -> Element {
     let focus_title = st.focus_title;
     let fld = &st.field;
     let linked = linked.read();
+    let (body_len, title_len) = st.editor.as_ref().map_or((0, 0), |e| {
+        (
+            l15_core::visible_len(e.preview()),
+            l15_core::visible_title_len(&e.title),
+        )
+    });
 
     rsx! {
         div { class: "app",
@@ -585,6 +591,26 @@ fn Root() -> Element {
             }
             div { class: "panel",
                 if st.editor.is_some() {
+                    {
+                        let b = fill(body_len, l15_core::BODY_LIMIT);
+                        let (cls, txt) = match b {
+                            Fill::Quiet => ("count", format!("{body_len} / {}", l15_core::BODY_LIMIT)),
+                            Fill::Amber => ("count amber", format!("{body_len} / {}", l15_core::BODY_LIMIT)),
+                            Fill::Over(n) => ("count over", format!("{body_len} / {} +{n}", l15_core::BODY_LIMIT)),
+                        };
+                        rsx! { div { class: "{cls}", "data-test": "count", "data-level": "{cls}", "{txt}" } }
+                    }
+                    if title_len + 20 >= l15_core::TITLE_LIMIT {
+                        {
+                            let t = fill(title_len, l15_core::TITLE_LIMIT);
+                            let (cls, txt) = match t {
+                                Fill::Over(n) => ("tcount over", format!("{title_len} / {} +{n}", l15_core::TITLE_LIMIT)),
+                                Fill::Amber => ("tcount amber", format!("{title_len} / {}", l15_core::TITLE_LIMIT)),
+                                Fill::Quiet => ("tcount", format!("{title_len} / {}", l15_core::TITLE_LIMIT)),
+                            };
+                            rsx! { div { class: "{cls}", "data-test": "title-count", "{txt}" } }
+                        }
+                    }
                     // One-element loops: a keyed list is what makes Dioxus re-create the fields
                     // (a lone element with a new key is only updated).
                     for e in std::iter::once(epoch) {

@@ -66,3 +66,11 @@ html, body { margin: 0; height: 100%; background: #14161a; color: #d8dbe0; font:
 
 .status { position: absolute; z-index: 900; left: 0; right: 0; bottom: 0; padding: 3px 10px; background: rgba(29, 32, 38, .9); border-top: 1px solid #2c3038; font: 12px ui-monospace, monospace; color: #8b93a1; min-height: 1.4em; }
 .status:empty { display: none; }
+
+/* ---- soft length counters (body 600 visible characters, title 80) ---- */
+.count { position: absolute; right: 12px; bottom: 6px; z-index: 5; font: 12px ui-monospace, monospace; color: #6b7280; pointer-events: none; }
+.count.amber { color: #e0a43a; }
+.count.over { color: #ef5b5b; font-weight: 700; }
+.tcount { position: absolute; right: 12px; top: 14px; z-index: 5; font: 12px ui-monospace, monospace; color: #6b7280; pointer-events: none; }
+.tcount.amber { color: #e0a43a; }
+.tcount.over { color: #ef5b5b; font-weight: 700; }

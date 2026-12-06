@@ -1219,3 +1219,39 @@ mod preview_tests {
         }
     }
 }
+
+/// How full a soft length limit is: quiet below 90%, amber from 90%, over (with the overflow)
+/// past the limit. Nothing is ever blocked by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    Quiet,
+    Amber,
+    Over(usize),
+}
+
+pub fn fill(len: usize, limit: usize) -> Fill {
+    if len > limit {
+        Fill::Over(len - limit)
+    } else if len * 10 >= limit * 9 {
+        Fill::Amber
+    } else {
+        Fill::Quiet
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_below_ninety_percent_amber_from_it_red_past_the_limit() {
+        assert_eq!(fill(0, 600), Fill::Quiet);
+        assert_eq!(fill(539, 600), Fill::Quiet);
+        assert_eq!(fill(540, 600), Fill::Amber);
+        assert_eq!(fill(600, 600), Fill::Amber);
+        assert_eq!(fill(601, 600), Fill::Over(1));
+        assert_eq!(fill(637, 600), Fill::Over(37));
+        assert_eq!(fill(72, 80), Fill::Amber);
+        assert_eq!(fill(71, 80), Fill::Quiet);
+    }
+}

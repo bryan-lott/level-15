@@ -455,3 +455,141 @@ mod tests {
         assert_eq!(l("unclosed [[x and `tick [[7]]"), ["7"]);
     }
 }
+
+/// What a reader sees of `s` once `[[id|label]]` links show their label (a bare `[[id]]` shows
+/// the id).
+fn show_wiki_links(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("[[") {
+        let after = &rest[start + 2..];
+        match after.find("]]") {
+            Some(end) if !after[..end].contains("[[") => {
+                out.push_str(&rest[..start]);
+                let inner = &after[..end];
+                out.push_str(inner.split_once('|').map_or(inner, |(_, label)| label));
+                rest = &after[end + 2..];
+            }
+            _ => {
+                out.push_str(&rest[..start + 2]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The number of characters (Unicode scalar values) a reader sees in a Markdown card body:
+/// Markdown syntax (`#`, `*`, `_`, backticks, list markers, link URLs) is not counted, a link
+/// counts as its text, `[[id|label]]` as its label and `[[id]]` as the id, inline and fenced code
+/// as their content, and every run of whitespace (including line and paragraph breaks) as one
+/// character; leading and trailing whitespace not at all. The soft limit for a card body is
+/// [`BODY_LIMIT`] of these.
+pub fn visible_len(markdown: &str) -> usize {
+    use pulldown_cmark::{Event, Options, Parser};
+    let mut seen = String::new();
+    let mut text = String::new(); // adjacent plain text, so a `[[a|b]]` split by the parser is whole
+    for ev in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH) {
+        match ev {
+            Event::Text(t) => text.push_str(&t),
+            Event::Code(c) => {
+                seen.push_str(&show_wiki_links(&text));
+                text.clear();
+                seen.push_str(&c);
+            }
+            Event::SoftBreak | Event::HardBreak | Event::End(_) | Event::Rule => {
+                text.push(' ');
+            }
+            _ => {}
+        }
+    }
+    seen.push_str(&show_wiki_links(&text));
+    seen.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .count()
+}
+
+/// A title's visible length: its characters, whitespace runs as one, ends trimmed.
+pub fn visible_title_len(title: &str) -> usize {
+    title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .count()
+}
+
+/// The soft limits: one card is one simple idea. Nothing is blocked or truncated by them yet.
+pub const BODY_LIMIT: usize = 600;
+pub const TITLE_LIMIT: usize = 80;
+
+#[cfg(test)]
+mod visible_tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_counts_its_characters_and_collapses_whitespace() {
+        assert_eq!(visible_len("hello world"), 11);
+        assert_eq!(visible_len("  a   b \n\n c  "), 5);
+        assert_eq!(visible_len(""), 0);
+        assert_eq!(visible_len(" \n\t "), 0);
+    }
+    #[test]
+    fn markdown_syntax_does_not_count() {
+        assert_eq!(visible_len("# Title"), 5);
+        assert_eq!(visible_len("**bold** and _it_ and *em*"), 18);
+        assert_eq!(visible_len("~~gone~~ text"), 9);
+        assert_eq!(visible_len("> quoted"), 6);
+        assert_eq!(visible_len("---"), 0);
+    }
+    #[test]
+    fn inline_and_fenced_code_count_their_content() {
+        assert_eq!(visible_len("use `foo()` here"), 14);
+        assert_eq!(visible_len("```rust\nlet x = 1;\n```"), 10);
+    }
+    #[test]
+    fn links_count_their_text_not_their_url() {
+        assert_eq!(visible_len("[click](https://example.com/a/long/path)"), 5);
+        assert_eq!(visible_len("see [docs](http://x.y) now"), 12);
+        assert_eq!(visible_len("![alt text](img.png)"), 8);
+    }
+    #[test]
+    fn wiki_links_count_their_label_or_their_id() {
+        assert_eq!(visible_len("[[b|B]]"), 1);
+        assert_eq!(visible_len("[[abc123]]"), 6);
+        assert_eq!(visible_len("go to [[a|the start]] now"), 19);
+        assert_eq!(visible_len("[[unclosed and more"), 19);
+        assert_eq!(visible_len("`[[code]]`"), 8, "in code it is literal");
+    }
+    #[test]
+    fn lists_count_items_not_markers() {
+        assert_eq!(visible_len("- one\n- two\n- three"), 13);
+        assert_eq!(visible_len("1. one\n2. two"), 7);
+    }
+    #[test]
+    fn paragraph_breaks_are_one_space() {
+        assert_eq!(visible_len("one\n\ntwo"), 7);
+        assert_eq!(visible_len("one  \ntwo"), 7);
+    }
+    #[test]
+    fn unicode_scalar_values_not_bytes_or_utf16() {
+        assert_eq!(visible_len("héllo"), 5);
+        assert_eq!(visible_len("日本語"), 3);
+        assert_eq!(
+            visible_len("👍🏽"),
+            2,
+            "an emoji with a modifier is two scalar values"
+        );
+        assert_eq!(visible_len("a😀b"), 3);
+    }
+    #[test]
+    fn titles_count_characters_with_whitespace_collapsed() {
+        assert_eq!(visible_title_len("  A  title "), 7);
+        assert_eq!(visible_title_len("日本"), 2);
+        assert_eq!(visible_title_len(""), 0);
+        assert_eq!((BODY_LIMIT, TITLE_LIMIT), (600, 80));
+    }
+}
