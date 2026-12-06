@@ -75,11 +75,13 @@ async fn the_field_on_a_two_thousand_card_store() {
             .map(|_| words[rng.next(words.len())].as_str())
             .collect();
         // `zq{target}x yk{target}q` are two words only the target card has: together they outweigh any two
-        // common words another card shares with the text. The paragraph before is a filler with no
-        // word to match (the query is this paragraph and the one before it): else the previous
-        // round's target, matched by its own unique word, would tie with this one on score.
+        // common words another card shares with the text. The editor is emptied first: the query is the
+        // text around the caret, so what earlier rounds typed would keep their targets tied with this one.
+        h.key("ctrl+a");
+        h.key("BackSpace");
+        h.settle();
         let para = format!(
-            "notes on zq{target}x yk{target}q and {}\n\nok so\n\n",
+            "notes on zq{target}x yk{target}q and {}\n\n",
             extra.join(" ")
         );
         let _ = h.frames();
