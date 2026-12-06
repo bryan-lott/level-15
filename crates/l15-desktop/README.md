@@ -105,6 +105,8 @@ Measured with re-ranks and slides really happening under the keystrokes (`field_
 
 **Holding re-ranks while typing** (`L15_FIELD_HOLD=1`: a ranking that keeps the same foreground cards waits for the 400 ms pause): on, p50 17-18 / p95 27-34 (6 runs); off, p50 17-18 / p95 30-37 (Xvfb and nested KWin). No difference worth keeping once drawing is cheap, so it is **off by default**; the code and its tests stay. The 400 ms debounce stays (fewer requests).
 
+**What is left** (Xvfb, 3-4 runs per row, p50 / p95 ms; current build 18 / 34-41): further CSS ablations on the current build are all within run-to-run noise (p50 17-19, p95 26-49): `will-change: auto`, `contain: layout paint style` on cards, back cards opaque, back-card `.cbody` hidden, `transition: none; animation: none`, back-card text hidden. The only things that move p95 clearly are removing the 15 background cards (`display: none`: p50 17, p95 20-26) or the editor panel (p50 16, p95 22-32): what is left is the software raster of the 15 moving background cards, which costs frame time in proportion to how many there are, not any one property. The still field measures p50 16-17 with the same harness, so a p50 of 17-18 is the one-frame (16.7 ms at 60 Hz) quantum plus harness jitter, not a stage that can still be removed. Getting p95 under 33 ms every run would mean fewer or static background cards; that changes the look, so it is left to the operator.
+
 Typing was done by scripted events, not by hand, so this says nothing about how typing feels.
 
 ## UI tests (real keyboard and mouse)
