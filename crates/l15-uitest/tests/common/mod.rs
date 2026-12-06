@@ -1,4 +1,5 @@
 //! Shared fixtures for the field tests.
+#![allow(dead_code)] // each test file uses a different part
 use l15_uitest::{Client, Harness};
 
 /// `n` cards that share only common garden words, so a paragraph without those words matches
