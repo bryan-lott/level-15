@@ -619,7 +619,15 @@ async fn foreground_cards_show_their_whole_body_and_background_cards_a_line_or_t
     drop(s);
     h.hover_editor();
     h.wait_for("the field thawed", |s| !s.frozen() && !s.queued());
-    let s = h.settle();
+    h.settle();
+    // The typing may still be taking effect in the app: wait for the whole picture, front and back.
+    let s = h.wait_for("front and background cards measured", |s| {
+        [&w, &n]
+            .iter()
+            .all(|id| s.card(id).is_some_and(|c| c.front() && c.m.is_some()))
+            && s.cards()
+                .any(|c| !c.front() && c.attr("leaving") != Some("true") && c.m.is_some())
+    });
     let mw = s.card(&w).unwrap().m.clone().unwrap();
     let mn = s.card(&n).unwrap().m.clone().unwrap();
     assert_eq!(mw.body, whole, "a 600 character card is shown whole");
