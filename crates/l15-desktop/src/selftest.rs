@@ -276,12 +276,16 @@ pub async fn run(api: String) {
         .map(|i| format!("\u{a0}topic{}", (i * 2 + 3) % 40))
         .collect::<Vec<_>>()
         .join("");
+    // The page's own view of the same latency (no polling): from the input event to the first
+    // change of the preview.
+    js::<bool>("window.__t0 = 0; window.__tm = 0; window.__fm = 0; new MutationObserver((l) => { window.__fm += l.length; }).observe(document.getElementById('field'), {subtree: true, childList: true, attributes: true, characterData: true}); new MutationObserver(() => { if (window.__tm < window.__t0) window.__tm = performance.now(); }).observe(document.getElementById('pv'), {subtree: true, childList: true, characterData: true}); dioxus.send(true)").await;
     let mut lat = vec![];
+    let mut inpage = vec![];
     for ch in text.chars() {
         let before =
             js::<i64>("dioxus.send(document.getElementById('pv').textContent.length)").await;
         let t0 = Instant::now();
-        let r = js::<String>(&format!("try {{ const t = document.getElementById('ta'); t.setRangeText('{ch}', t.selectionStart, t.selectionEnd, 'end'); t.dispatchEvent(new InputEvent('input', {{bubbles: true, inputType: 'insertText', data: '{ch}'}})); await new Promise(r => setTimeout(r, 0)); dioxus.send('ok'); }} catch (e) {{ dioxus.send('ERR ' + e); }}")).await;
+        let r = js::<String>(&format!("try {{ window.__t0 = performance.now(); const t = document.getElementById('ta'); t.setRangeText('{ch}', t.selectionStart, t.selectionEnd, 'end'); t.dispatchEvent(new InputEvent('input', {{bubbles: true, inputType: 'insertText', data: '{ch}'}})); await new Promise(r => setTimeout(r, 0)); dioxus.send('ok'); }} catch (e) {{ dioxus.send('ERR ' + e); }}")).await;
         assert_eq!(r, "ok");
         until(
             &format!("document.getElementById('pv').textContent.length > {before}"),
@@ -289,6 +293,7 @@ pub async fn run(api: String) {
         )
         .await;
         lat.push(t0.elapsed().as_secs_f64() * 1e3);
+        inpage.push(js::<f64>("dioxus.send(window.__tm - window.__t0)").await);
         // A typist's pace, not a burst: the field gets its turn between keystrokes.
         sleep(Duration::from_millis(30)).await;
     }
@@ -296,12 +301,29 @@ pub async fn run(api: String) {
     lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
     rec("field_animating_keystrokes", format!("{}", lat.len()));
     rec(
+        "field_animating_keystroke_ms_slowest_10",
+        format!("{:.0?}", &lat[lat.len() - 10..]),
+    );
+    rec(
         "field_animating_keystroke_to_preview_ms_p50",
         format!("{:.0}", lat[lat.len() / 2]),
     );
     rec(
         "field_animating_keystroke_to_preview_ms_p95",
         format!("{:.0}", lat[lat.len() * 95 / 100]),
+    );
+    inpage.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    rec(
+        "field_animating_page_internal_ms_p50",
+        format!("{:.0}", inpage[inpage.len() / 2]),
+    );
+    rec(
+        "field_animating_page_internal_ms_p95",
+        format!("{:.0}", inpage[inpage.len() * 95 / 100]),
+    );
+    rec(
+        "field_dom_mutations_during_typing",
+        format!("{}", js::<i64>("dioxus.send(window.__fm)").await),
     );
     rec(
         "field_card_transitions_started",

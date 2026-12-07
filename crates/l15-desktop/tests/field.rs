@@ -59,7 +59,7 @@ async fn typing_a_paragraph_ranks_the_card_that_shares_its_words_first() {
     )
     .await;
     s.field_sync(t0);
-    let u = ask(&mut s, &api, t0 + ms(300))
+    let u = ask(&mut s, &api, t0 + ms(400))
         .await
         .expect("a request was due");
     assert!(!u.quiet);
@@ -84,7 +84,7 @@ async fn too_few_words_ask_for_the_recent_cards_in_a_quiet_field() {
     s.run(Cmd::Open(a.clone())).await;
     let t0 = Instant::now();
     s.field_sync(t0);
-    let u = ask(&mut s, &api, t0 + ms(300)).await.unwrap();
+    let u = ask(&mut s, &api, t0 + ms(400)).await.unwrap();
     assert!(u.quiet);
     assert_eq!(u.hits.len(), 4, "every other card, not the open one");
     assert!(u.hits.iter().all(|h| h.id != a));
@@ -132,7 +132,7 @@ async fn steady_typing_is_asked_about_within_the_maximum_interval() {
         s.field_sync(t0 + ms(i * 100));
         deadline = s.field_deadline();
     }
-    // 1.4 s of typing a word every 100 ms: still due by the 1.5 s mark, not 250 ms after the last.
+    // 1.4 s of typing a word every 100 ms: still due by the 1.5 s mark, not 400 ms after the last.
     assert_eq!(deadline, Some(t0 + MAX_INTERVAL));
 }
 
@@ -148,9 +148,9 @@ async fn the_caret_moving_to_another_paragraph_asks_again_but_within_one_does_no
     s.run(Cmd::Open(a)).await;
     let t0 = Instant::now();
     s.field_sync(t0);
-    let req = s.field_take(t0 + ms(300)).unwrap();
+    let req = s.field_take(t0 + ms(400)).unwrap();
     let res = field_fetch(api.clone(), req.clone()).await;
-    s.field_answer(req.seq, res, t0 + ms(300));
+    s.field_answer(req.seq, res, t0 + ms(400));
     assert_eq!(s.field_deadline(), None);
     // Same paragraph (the caret was at the start; the one before it is included either way).
     let epoch = s.app.epoch;
@@ -173,7 +173,7 @@ async fn the_caret_moving_to_another_paragraph_asks_again_but_within_one_does_no
     }
     s.field_sync(t0 + ms(500));
     assert_eq!(s.field_deadline(), Some(t0 + ms(500) + DEBOUNCE));
-    let req = s.field_take(t0 + ms(800)).unwrap();
+    let req = s.field_take(t0 + ms(1000)).unwrap();
     assert!(
         req.text.contains("alpha") && req.text.contains("delta"),
         "{}",
@@ -191,16 +191,16 @@ async fn opening_another_card_drops_the_answer_to_the_request_for_the_old_one() 
     s.run(Cmd::Open(a.clone())).await;
     let t0 = Instant::now();
     s.field_sync(t0);
-    let old = s.field_take(t0 + ms(300)).unwrap();
+    let old = s.field_take(t0 + ms(400)).unwrap();
     assert_eq!(old.exclude, a);
     let stale = field_fetch(api.clone(), old.clone()).await;
     s.run(Cmd::Open(b.clone())).await;
-    s.field_sync(t0 + ms(310));
+    s.field_sync(t0 + ms(410));
     assert_eq!(s.field_in_flight(), None, "the old request is cancelled");
-    s.field_answer(old.seq, stale, t0 + ms(320));
+    s.field_answer(old.seq, stale, t0 + ms(420));
     assert!(s.app.field.cards.is_empty(), "its answer is dropped");
     // The new card gets its own request, excluding itself.
-    let new = s.field_take(t0 + ms(600)).unwrap();
+    let new = s.field_take(t0 + ms(900)).unwrap();
     assert_eq!(new.exclude, b);
     assert!(new.seq > old.seq);
 }
@@ -214,11 +214,11 @@ async fn a_failed_request_is_reported_and_clears_when_the_next_works() {
     s.run(Cmd::Open(a)).await;
     let t0 = Instant::now();
     s.field_sync(t0);
-    let req = s.field_take(t0 + ms(300)).unwrap();
+    let req = s.field_take(t0 + ms(400)).unwrap();
     let dead = Client::new("http://127.0.0.1:9");
     let res = field_fetch(dead, req.clone()).await;
     assert!(res.is_err());
-    s.field_answer(req.seq, res, t0 + ms(300));
+    s.field_answer(req.seq, res, t0 + ms(400));
     assert!(
         s.app.status.starts_with("related cards failed"),
         "{}",
@@ -226,7 +226,7 @@ async fn a_failed_request_is_reported_and_clears_when_the_next_works() {
     );
     type_into(&mut s, 1, "a few more words").await;
     s.field_sync(t0 + ms(400));
-    ask(&mut s, &api, t0 + ms(700)).await.unwrap();
+    ask(&mut s, &api, t0 + ms(900)).await.unwrap();
     assert_eq!(s.app.status, "");
 }
 
@@ -243,12 +243,12 @@ async fn a_frozen_field_shows_the_new_ranking_only_after_it_thaws() {
     s.run(Cmd::Open(a)).await;
     let t0 = Instant::now();
     s.field_sync(t0);
-    ask(&mut s, &api, t0 + ms(300)).await.unwrap();
+    ask(&mut s, &api, t0 + ms(400)).await.unwrap();
     assert!(s.app.field.cards.iter().any(|c| c.id == x));
     s.app.update(Msg::Hover(true));
     type_into(&mut s, 1, "completely unrelated words about astronomy").await;
     s.field_sync(t0 + ms(400));
-    ask(&mut s, &api, t0 + ms(700)).await.unwrap();
+    ask(&mut s, &api, t0 + ms(900)).await.unwrap();
     assert!(s.app.field.has_queued());
     s.app.update(Msg::Hover(false));
     assert!(!s.app.field.has_queued());
@@ -340,7 +340,7 @@ async fn a_change_to_another_card_asks_again_but_the_open_cards_own_push_does_no
     s.run(Cmd::Open(a.clone())).await;
     let t0 = Instant::now();
     s.field_sync(t0);
-    ask(&mut s, &api, t0 + ms(300)).await.unwrap();
+    ask(&mut s, &api, t0 + ms(400)).await.unwrap();
     assert_eq!(s.field_deadline(), None);
     // The open card's own push echoes back: nothing to ask.
     s.on_change(&Change::CardChanged(a.clone())).await;
@@ -348,7 +348,7 @@ async fn a_change_to_another_card_asks_again_but_the_open_cards_own_push_does_no
     // Another card changed: the field may look different now.
     s.on_change(&Change::CardChanged(other)).await;
     assert!(s.field_deadline().is_some(), "another card");
-    ask(&mut s, &api, Instant::now() + ms(300)).await.unwrap();
+    ask(&mut s, &api, Instant::now() + ms(400)).await.unwrap();
     assert_eq!(s.field_deadline(), None);
     s.on_change(&Change::Resync).await;
     assert!(s.field_deadline().is_some(), "resync");

@@ -195,7 +195,11 @@ impl Session {
         }
         match res {
             Ok(u) => {
-                self.app.field.apply(u, now);
+                if field::hold_while_typing() && self.field_sched.typing(now) {
+                    self.app.field.apply_while_typing(u, now);
+                } else {
+                    self.app.field.apply(u, now);
+                }
                 self.recovered(Fault::Related);
             }
             Err(e) => self.fail(Fault::Related, format!("related cards failed: {e}")),
@@ -591,6 +595,35 @@ mod tests {
         Duration::from_millis(n)
     }
 
+    fn hit(id: &str, score: f64) -> RelatedHit {
+        RelatedHit {
+            id: id.into(),
+            title: id.into(),
+            snippet: String::new(),
+            body: String::new(),
+            score,
+        }
+    }
+    #[test]
+    fn an_answer_while_typing_is_shown_at_once_unless_holding_is_on() {
+        // L15_FIELD_HOLD is unset: a ranking that keeps the foreground cards still shows
+        // while the user types (it is not parked for the pause).
+        let t = Instant::now();
+        let mut s = Session::new(Client::new("http://127.0.0.1:1"));
+        let ranking = |sc| Update {
+            hits: vec![hit("a", 10.0), hit("b", sc)],
+            quiet: false,
+        };
+        s.field_sched.touch(t);
+        let n = s.field_sched.start(t + ms(400)).unwrap();
+        s.field_answer(n, Ok(ranking(9.0)), t + ms(400));
+        s.field_sched.touch(t + ms(450));
+        let n = s.field_sched.start(t + ms(1950)).unwrap();
+        s.field_sched.touch(t + ms(1960));
+        assert!(s.field_sched.typing(t + ms(2000)));
+        s.field_answer(n, Ok(ranking(8.0)), t + ms(2000));
+        assert!(!s.app.field.has_queued());
+    }
     #[test]
     fn a_single_edit_is_pushed_after_the_debounce() {
         let t0 = Instant::now();

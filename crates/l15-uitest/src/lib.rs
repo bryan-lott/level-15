@@ -71,9 +71,10 @@ pub struct Element {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CardMetrics {
     pub body: String,
-    /// Line height and spacing of the ruled lines, in layout pixels.
+    /// Line height of the text, in layout pixels.
     pub lh: f64,
-    pub rule: f64,
+    /// `[top, bottom]` of each ruled line drawn on the card, relative to the top of the body.
+    pub rules: Vec<[f64; 2]>,
     pub font: f64,
     /// `[top, bottom]` of each line of text, relative to the top of the body.
     pub lines: Vec<[f64; 2]>,
