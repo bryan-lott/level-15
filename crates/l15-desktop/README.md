@@ -35,7 +35,7 @@ undo history as lost at a remote merge (even with `setRangeText`). Also not in v
 
 ## The field of index cards
 
-20 cards behind the editor (`src/field.rs`, pure and unit-tested): the text around the caret (current and previous paragraph, 300 words, plus the title) goes to `GET /related`; relative score sets depth (scale 1.0..0.6, opacity, z-order); 5 foreground slots in the gutters beside the editor, 15 background slots in the gaps between them and along the top edge. Cards hang from the middle of their top edge, and the layout guarantees that every card's title band (top 30%) is at least half visible, not under the editor, the window's buttons or any nearer card, at 1280x800, 1920x1080 and 1024x768 (unit test `every_cards_title_band_shows_at_the_usual_window_sizes`). A foreground card shows its whole body as plain text (Markdown stripped, `l15_core::visible_text`), at most 600 characters and then "…"; the font is sized from the card width (22vw / 30) so 600 characters fit the 5:3 card; the ruled lines are one line-height tile on the bottom edge of each text line. A background card shows a line or two, faded. The bodies come in the same `GET /related?include_body=1` response (no extra request). Same ranking, same places. Cards slide/rescale/fade with CSS `transform`/`opacity` (400 ms; with `prefers-reduced-motion` they just appear: no transition, tested by starting the window with GTK animations off). Re-rank: 400 ms debounce, at least every 1.5 s while typing, one request at a time (awaited beside the actor loop, never in front of input), stale answers dropped, 15% hysteresis, frozen while the mouse is over the field or the keyboard is in it. Click opens a card; the `link` button or Ctrl-click inserts `[[id]]` at the caret; `Esc` (not during IME, not in title/search) moves focus to the field, arrows walk the cards, Enter opens, `l` links, any other key returns to the editor. Search lives in an overlay (Ctrl-K or `/`, Esc closes; Enter opens the first hit) so the field can fill the window; the Markdown preview is hidden until Ctrl-P. Counters: body 600 / title 80 visible characters (`l15_core::visible_len`), soft only.
+20 cards behind the editor (`src/field.rs`, pure and unit-tested): the text around the caret (current and previous paragraph, 300 words, plus the title) goes to `GET /related`; relative score sets depth (scale 1.0..0.6, opacity, z-order); 5 foreground slots in the gutters beside the editor, 15 background slots in the gaps between them and along the top edge. Cards hang from the middle of their top edge, and the layout guarantees that every card's title band (top 30%) is at least half visible, not under the editor, the window's buttons or any nearer card, at 1280x800, 1920x1080 and 1024x768 (unit test `every_cards_title_band_shows_at_the_usual_window_sizes`). A foreground card shows its whole body as plain text (Markdown stripped, `l15_core::visible_text`), at most 600 characters and then "…"; the font is sized from the card width (22vw / 30) so 600 characters fit the 5:3 card; the ruled lines are one line-height tile on the bottom edge of each text line. A background card is drawn like the rest of the app (a dark panel with a hairline border and system text, not paper) and shows its title and a line or two. The bodies come in the same `GET /related?include_body=1` response (no extra request). Same ranking, same places. Cards slide/rescale/fade with CSS `transform`/`opacity` (400 ms; with `prefers-reduced-motion` they just appear: no transition, tested by starting the window with GTK animations off). Re-rank: 400 ms debounce, at least every 1.5 s while typing, one request at a time (awaited beside the actor loop, never in front of input), stale answers dropped, 15% hysteresis, frozen while the mouse is over the field or the keyboard is in it. Click opens a card; the `link` button or Ctrl-click inserts `[[id]]` at the caret; `Esc` (not during IME, not in title/search) moves focus to the field, arrows walk the cards, Enter opens, `l` links, any other key returns to the editor. Search lives in an overlay (Ctrl-K or `/`, Esc closes; Enter opens the first hit) so the field can fill the window; the Markdown preview is hidden until Ctrl-P. Counters: body 600 / title 80 visible characters (`l15_core::visible_len`), soft only.
 
 Timing tests: `L15_PERF=1 UITEST_RELEASE=1 UITEST_THREADS=1 scripts/uitest.sh --test perf`.
 
@@ -92,6 +92,28 @@ Release build (the workspace's default release profile: `opt-level=3`, no LTO) o
 | page frame rate while cards slide (same run) | median 52 fps, frame gap p95 47 ms, worst 64 ms |
 | remote edit -> textarea updated | 16-21 ms |
 | caret at 20, peer inserts 7 chars at 0 | caret ends at 27 (every run) |
+
+### On a real desktop: Wayland vs XWayland
+
+The numbers above came from Xvfb and a nested KWin, both going through X11. On the operator's own
+KDE Plasma 6 session (KWin, Wayland, three 4K screens at 125%, RX 9060 XT, release selftest, 108
+keystrokes, re-ranks and slides happening, 3 runs per row, ms):
+
+| backend | keystroke → screen while cards slide, p50 / p95 | page's own work p50 | field still, p50 |
+|---|---|---|---|
+| native Wayland | 45-73 / 61-132 | 22-33 | 17-33 |
+| native Wayland, `GDK_SCALE=1` | 41-50 / 70-84 | 21-23 | 20-27 |
+| native Wayland, software rendering forced | 49-51 / 73-88 | 22-24 | 17-31 |
+| XWayland (`GDK_BACKEND=x11`) | 18-19 / 20-39 | 11-13 | 16 |
+| **default now** (XWayland chosen by the app, GPU in use) | **18-24 / 21-48** | 11-14 | 15-16 |
+
+GPU vs software rendering and the display scale made no difference; the native Wayland path of
+WebKitGTK did (even the page's own work doubles there). So the app starts on XWayland when an X
+server is reachable (`config::gdk_backend_to_force`): set `GDK_BACKEND` yourself, or
+`L15_WAYLAND=1`, to keep native Wayland. With KWin's "legacy applications scale themselves"
+setting the XWayland window is sharp at 125%. Drawing the background cards as app panels instead of paper
+made no measurable difference to these numbers (it is a look change). The p95 still goes over 33 ms
+in some runs.
 
 ### Profile of a slide under typing
 
