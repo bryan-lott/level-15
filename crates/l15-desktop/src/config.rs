@@ -6,6 +6,26 @@ pub const DEFAULT_API: &str = "http://127.0.0.1:7415";
 pub const USAGE: &str =
     "usage: l15-desktop [--api URL]   (or L15_API_URL; default http://127.0.0.1:7415)";
 
+/// The GDK backend to force before GTK starts, if any.
+///
+/// Measured on KDE Plasma (KWin, 125% scaling): WebKitGTK's native Wayland path takes 45-73 ms
+/// p50 from keystroke to screen while the field's cards slide, against 18-19 ms under XWayland
+/// with the same build (README, "Measured"). So the app asks for X11 when an X server is
+/// reachable, unless the user chose a backend (`GDK_BACKEND`) or opted into Wayland with
+/// `L15_WAYLAND=1`.
+pub fn gdk_backend_to_force(
+    gdk_backend: Option<&str>,
+    l15_wayland: Option<&str>,
+    display: Option<&str>,
+) -> Option<&'static str> {
+    let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
+    if set(gdk_backend) || l15_wayland.is_some_and(|v| v == "1") || !set(display) {
+        None
+    } else {
+        Some("x11")
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Args {
     Help,
@@ -77,5 +97,28 @@ mod tests {
     fn a_bad_url_from_env_or_flag_is_refused() {
         assert!(parse_args(args(&[]), Some("http://example.com".into())).is_err());
         assert!(parse_args(args(&["--api", "http://example.com"]), None).is_err());
+    }
+
+    #[test]
+    fn x11_is_forced_only_when_nobody_chose_and_an_x_server_is_there() {
+        assert_eq!(gdk_backend_to_force(None, None, Some(":0")), Some("x11"));
+        assert_eq!(
+            gdk_backend_to_force(Some(""), Some(""), Some(":0")),
+            Some("x11")
+        );
+        assert_eq!(
+            gdk_backend_to_force(None, Some("0"), Some(":0")),
+            Some("x11")
+        );
+        // The user's own choice wins, either way.
+        assert_eq!(
+            gdk_backend_to_force(Some("wayland"), None, Some(":0")),
+            None
+        );
+        assert_eq!(gdk_backend_to_force(Some("x11"), None, Some(":0")), None);
+        assert_eq!(gdk_backend_to_force(None, Some("1"), Some(":0")), None);
+        // No X server to talk to (no XWayland): leave GTK alone.
+        assert_eq!(gdk_backend_to_force(None, None, None), None);
+        assert_eq!(gdk_backend_to_force(None, None, Some("")), None);
     }
 }
