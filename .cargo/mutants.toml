@@ -8,6 +8,11 @@ exclude_globs = [
   "crates/l15-tui/src/main.rs",
   "crates/l15-desktop/src/app.rs",
   "crates/l15-desktop/src/main.rs",
+  # Selftest-only measurement code (feature `selftest`, never in default or release builds): the hop
+  # trace and the UI-thread sampler need a real GTK window; the selftest run that produces the
+  # README's numbers exercises them.
+  "crates/l15-desktop/src/trace.rs",
+  "crates/l15-desktop/src/prof.rs",
   "crates/l15-desktop/src/selftest.rs",
   "crates/l15-desktop/src/uitest.rs",
   "crates/l15-uitest/src/lib.rs",
