@@ -136,15 +136,15 @@ def report(path, trace):
         for b, k, c, v in d["rows"]:
             if ba <= b <= bz:
                 per[k][c] += v
-        nb = (bz - ba + 1) * 100  # ms in window (about one sample per ms)
-        print(f"\n== {ph['name']}: window {nb} ms, about {nb} samples per thread (sampler ran {d['samples']} loops in total)")
-        for k, cnt in sorted(per.items(), key=lambda kv: -sum(kv[1].values())):
+        loops = max(sum(c.values()) for c in per.values()) if per else 1  # samples of the busiest-sampled thread
+        print(f"\n== {ph['name']}: window {(bz - ba + 1) / 10:.1f} s, up to {loops} samples per thread (the sampler loops every ~1.3 ms; it perturbs the run a little)")
+        for k, cnt in sorted(per.items(), key=lambda kv: -kv[1].get("R", 0)):
             tot = sum(cnt.values())
-            if tot < 0.03 * nb:
-                continue
             r = cnt.get("R", 0)
-            print(f"  {k:48} sampled {tot / nb * 100:5.1f}% of window; running {r / nb * 100:5.1f}%; " +
-                  ", ".join(f"{c} {v / nb * 100:.1f}%" for c, v in cnt.most_common(5) if c != "R"))
+            if r < 0.03 * tot:
+                continue
+            print(f"  {k:46} running {r / tot * 100:5.1f}% of its samples; otherwise " +
+                  ", ".join(f"{c} {v / tot * 100:.1f}%" for c, v in cnt.most_common(4) if c != "R"))
 
 
 if __name__ == "__main__":

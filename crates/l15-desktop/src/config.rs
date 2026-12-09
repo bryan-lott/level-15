@@ -8,11 +8,13 @@ pub const USAGE: &str =
 
 /// The GDK backend to force before GTK starts, if any.
 ///
-/// Measured on KDE Plasma (KWin, 125% scaling): WebKitGTK's native Wayland path takes 45-73 ms
-/// p50 from keystroke to screen while the field's cards slide, against 18-19 ms under XWayland
-/// with the same build (README, "Measured"). So the app asks for X11 when an X server is
-/// reachable, unless the user chose a backend (`GDK_BACKEND`) or opted into Wayland with
-/// `L15_WAYLAND=1`.
+/// Measured on KDE Plasma (KWin, 125% scaling): from the input event until the preview's text has
+/// changed (before painting) WebKitGTK's native Wayland path takes 45-73 ms p50 while the
+/// field's cards slide, against 18-19 ms under XWayland with the same build, because GTK 3's
+/// Wayland backend spends about 14 ms of its one thread per frame filling a fresh window-sized
+/// shared-memory buffer (README, "Where the keystroke time goes"). So the app asks for X11 when
+/// an X server is reachable, unless the user chose a backend (`GDK_BACKEND`) or opted into
+/// Wayland with `L15_WAYLAND=1`.
 pub fn gdk_backend_to_force(
     gdk_backend: Option<&str>,
     l15_wayland: Option<&str>,

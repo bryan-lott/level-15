@@ -138,7 +138,7 @@ pub fn gdk_probe() -> String {
         None => "no webview widget".into(),
     };
     format!(
-        "{found}; display {:?}",
-        gtk::gdk::Display::default().map(|d| d.type_().name())
+        "{found}; display {}",
+        gtk::gdk::Display::default().map_or_else(String::new, |d| d.type_().name().to_string())
     )
 }

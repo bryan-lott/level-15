@@ -287,6 +287,10 @@ pub async fn run(api: String) {
         format!("{}", js::<bool>(crate::trace::HOOK_JS).await),
     );
     rec("gdk_probe", crate::trace::gdk_probe());
+    rec(
+        "page_size_and_device_pixel_ratio",
+        js::<String>("dioxus.send(`${innerWidth}x${innerHeight} @${devicePixelRatio}`)").await,
+    );
     // Page clock (performance.now) against CLOCK_MONOTONIC: the reading from the round trip with
     // the shortest wait, as (monotonic - page clock) in ns, plus how long that wait was.
     let mut best = (i64::MAX, 0i64);

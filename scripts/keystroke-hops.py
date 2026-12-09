@@ -156,7 +156,7 @@ def analyse(path):
             if pr:
                 r["gdk_presented"] = (pr[0] - fe) / 1e6
             if fr in aps and wl:
-                ci = bisect.bisect_left(wl_t, aps[fr] - 1e5)
+                ci = bisect.bisect_left(wl_t, bps.get(fr, aps[fr]))  # the commit happens inside the paint phase
                 if ci < len(wl) and wl[ci][1]:
                     r["presented"] = (wl[ci][1] - fe) / 1e6
                     r["commit"] = (wl[ci][0] - fe) / 1e6
@@ -185,8 +185,28 @@ HOPS = ["to_rust", "rust_handle", "rust_render", "to_page", "wait_raf", "apply",
         "ui_draw", "painted", "total_painted", "commit", "gdk_presented", "presented", "total"]
 
 
+KEYS = ["input_to_preview_polled_ms_p50", "input_to_preview_polled_ms_p95", "input_to_preview_mutation_ms_p50",
+        "input_to_preview_mutation_ms_p95", "page_frames_per_second", "page_frame_gap_worst_ms", "card_transitions_started"]
+
+
+def selftest_keys(paths):
+    """The selftest's own summary line (polled and mutation-observer latencies, frame rate) per cell."""
+    print("selftest summary line, per run (polled p50/p95 | page MutationObserver p50/p95 | page fps, worst gap):")
+    for p in paths:
+        log = p.replace(".trace.json", ".log")
+        m = re.search(r"SELFTEST (\{.*\})", open(log, errors="replace").read()) if os.path.exists(log) else None
+        if not m:
+            continue
+        d = dict(re.findall(r'"([a-z_0-9]+)": "([^"]*)"', m.group(1)))
+        for ph in ("field_animating", "field_still", "field_hidden"):
+            g = lambda k: d.get(f"{ph}_{k}", "-")
+            print(f"  {p.split('/')[-1].replace('.trace.json',''):20} {ph:16} {g('input_to_preview_polled_ms_p50'):>3}/{g('input_to_preview_polled_ms_p95'):>3} | "
+                  f"{g('input_to_preview_mutation_ms_p50'):>3}/{g('input_to_preview_mutation_ms_p95'):>3} | {g('page_frames_per_second')} fps, {g('page_frame_gap_worst_ms')} ms")
+
+
 def main():
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
+    selftest_keys(paths)
     cells = {}
     for p in paths:
         name = p.split("/")[-1].replace(".trace.json", "")
