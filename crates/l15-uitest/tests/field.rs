@@ -2,7 +2,7 @@
 mod common;
 
 use common::{fillers, start_writing};
-use l15_uitest::harness;
+use l15_uitest::{contrast, harness, rgb};
 use std::time::{Duration, Instant};
 
 /// Cards B (zanzibar) and C (quokka) among a dozen fillers, and the empty card "Draft" to
@@ -663,64 +663,63 @@ async fn foreground_cards_show_their_whole_body_and_background_cards_a_line_or_t
     }
 }
 
-/// The ruled lines: their spacing is the text's line height, and the first rule is under the
-/// first line; no rule runs through a line of text.
+/// Cards are drawn like the rest of the app, not as index cards: an opaque flat panel with a
+/// visible border that stands apart from the backdrop, and a title set apart from the body by a
+/// rule. Front and back cards alike.
 #[tokio::test(flavor = "multi_thread")]
-async fn ruled_lines_match_the_text_and_never_cross_it() {
-    let opts = l15_uitest::Options {
-        metrics: true,
-        ..Default::default()
-    };
-    let Some(h) = harness!("field_rules", opts) else {
+async fn cards_are_app_panels_with_the_title_set_apart() {
+    let Some(h) = harness!("field_look") else {
         return;
     };
     let client = h.client();
-    fillers(&client, 4).await;
-    let a = client
-        .create("Wombat card", &prose("Wombat burrows", 450))
-        .await
-        .unwrap();
+    fillers(&client, 12).await;
     client.create("Draft", "").await.unwrap();
     start_writing(&h, "Draft");
-    h.type_text("Today I read about the wombat burrows and more wombat facts");
-    let s = h.wait_for("the wombat card in front, measured", |s| {
-        s.card(&a).is_some_and(|c| c.front() && c.m.is_some())
+    h.type_text("compost soil mulch and seedlings for the beds");
+    let s = h.wait_for("front and back cards", |s| {
+        s.cards().any(|c| c.front()) && s.cards().any(|c| !c.front())
     });
-    let m = s.card(&a).unwrap().m.clone().unwrap();
-    assert!(m.lines.len() >= 5, "{} lines", m.lines.len());
-    assert!(
-        m.rules.len() >= m.lines.len(),
-        "{} rules for {} lines",
-        m.rules.len(),
-        m.lines.len()
-    );
-    for pair in m.rules.windows(2) {
+    for c in s.cards().filter(|c| c.attr("leaving") != Some("true")) {
+        let l = c.look.as_ref().expect("card look");
+        let who = format!("{} card {:?}", c.attr("tier").unwrap_or("?"), c.id);
+        assert_eq!(
+            l.face_image, "none",
+            "{who}: a picture on the face (index-card paper?)"
+        );
+        assert!(!l.face.contains("0)"), "{who}: transparent face {}", l.face);
         assert!(
-            (pair[1][0] - pair[0][0] - m.lh).abs() < 0.3,
-            "rule spacing {} against line height {}",
-            pair[1][0] - pair[0][0],
-            m.lh
+            contrast(&l.face, &l.field) >= 1.15,
+            "{who}: face {} too close to the field {}",
+            l.face,
+            l.field
+        );
+        assert!(l.border_px >= 1.0, "{who}: border {}px", l.border_px);
+        assert!(
+            contrast(&l.border, &l.face) >= 1.5,
+            "{who}: border {} lost on the face {}",
+            l.border,
+            l.face
+        );
+        assert!(l.title_rule_px >= 1.0, "{who}: no rule under the title");
+        assert!(
+            contrast(&l.title, &l.face) >= 7.0,
+            "{who}: title {} on {}",
+            l.title,
+            l.face
+        );
+        assert!(
+            contrast(&l.body, &l.face) >= 4.5,
+            "{who}: body {} on {}",
+            l.body,
+            l.face
         );
     }
-    for (k, [top, bottom]) in m.lines.iter().enumerate() {
-        // Each rule sits under its line (in the bottom .14em of the line box) and above the next one.
-        let [rule_top, _] = m.rules[k];
-        assert!(
-            *bottom <= rule_top + 0.5,
-            "line {k} ends at {bottom:.2}px, its rule starts at {rule_top:.2}px"
-        );
-        let above = if k == 0 { 0.0 } else { m.rules[k - 1][1] };
-        assert!(
-            *top >= above - 0.5,
-            "line {k} starts at {top:.2}px, the rule above ends at {above:.2}px"
-        );
-        let box_bottom = (k + 1) as f64 * m.lh;
-        assert!(
-            (m.rules[k][1] - box_bottom).abs() < 0.8,
-            "rule {k} ends at {:.2}px, its line box at {box_bottom:.2}px",
-            m.rules[k][1]
-        );
-    }
+    // The front is brighter than the back, so depth still reads.
+    let face = |front: bool| {
+        let c = s.cards().find(|c| c.front() == front).unwrap();
+        rgb(&c.look.as_ref().unwrap().face).iter().sum::<f64>()
+    };
+    assert!(face(true) > face(false));
 }
 
 /// With animations off in the desktop settings the page matches `prefers-reduced-motion` and no

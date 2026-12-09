@@ -34,13 +34,7 @@ const SNAPSHOT_JS: &str = r#"
         const t = r.top - top;
         if (!lines.some((l) => Math.abs(l[0] - t) < 1)) lines.push([t, r.bottom - top]);
       }
-      // The ruled lines are rectangles in the paper's background picture, in units of the card's em.
-      const em = parseFloat(getComputedStyle(c).fontSize);
-      const bg = getComputedStyle(paper).backgroundImage;
-      const svg = decodeURIComponent(bg.slice(bg.indexOf(',') + 1, bg.lastIndexOf('"')));
-      const rules = [...svg.matchAll(/<rect x='1\.936' y='([\d.]+)' width='[\d.]+' height='([\d.]+)'/g)]
-        .map((m) => [parseFloat(m[1]) * em - cb.offsetTop, (parseFloat(m[1]) + parseFloat(m[2])) * em - cb.offsetTop]);
-      return { body: cb.textContent, lh: parseFloat(cs.lineHeight), rules,
+      return { body: cb.textContent, lh: parseFloat(cs.lineHeight),
                font: parseFloat(cs.fontSize), lines, room: paper.clientHeight - (cb.offsetTop + cb.offsetHeight),
                ch: cb.clientHeight, w: c.offsetWidth, h: c.offsetHeight };
     } finally { c.remove(); }
@@ -50,7 +44,16 @@ const SNAPSHOT_JS: &str = r#"
     const o = { test: e.dataset.test, id: e.dataset.id || null, text: e.textContent,
                 attrs: { ...e.dataset }, x: r.x, y: r.y, w: r.width, h: r.height };
     if (window.__metrics && e.dataset.test === 'card' && e.dataset.leaving !== 'true') o.m = metrics(e);
-    if (e.dataset.test === 'card') o.transition = getComputedStyle(e).transitionDuration;
+    if (e.dataset.test === 'card') {
+      o.transition = getComputedStyle(e).transitionDuration;
+      // How the card is drawn: computed colours of its face, the field behind it, its title and body.
+      const p = e.querySelector('.paper'), t = e.querySelector('.ctitle'), b = e.querySelector('.cbody');
+      const ps = getComputedStyle(p), ts = getComputedStyle(t);
+      o.look = { face: ps.backgroundColor, face_image: ps.backgroundImage, border: ps.borderTopColor,
+                 border_px: parseFloat(ps.borderTopWidth), field: getComputedStyle(e.parentElement).backgroundColor,
+                 title: ts.color, title_rule: ts.borderBottomColor, title_rule_px: parseFloat(ts.borderBottomWidth),
+                 body: getComputedStyle(b).color };
+    }
     return o;
   });
   const ta = q('#ta');

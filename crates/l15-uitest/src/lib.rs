@@ -59,13 +59,62 @@ pub struct Element {
     pub w: f64,
     pub h: f64,
     /// Layout measurements of a card, when the harness was started with
-    /// [`Options::metrics`] (see `SNAPSHOT_JS`: body text, line height, rule spacing, line
-    /// rectangles, room left under the text).
+    /// [`Options::metrics`] (see `SNAPSHOT_JS`: body text, line height, line rectangles,
+    /// room left under the text).
     #[serde(default)]
     pub m: Option<CardMetrics>,
     /// A card's computed `transition-duration`.
     #[serde(default)]
     pub transition: String,
+    /// How a card is drawn (computed colours), for cards.
+    #[serde(default)]
+    pub look: Option<CardLook>,
+}
+
+/// Computed colours of a card (`rgb(...)`/`rgba(...)` strings as the page reports them).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CardLook {
+    pub face: String,
+    pub face_image: String,
+    pub border: String,
+    pub border_px: f64,
+    /// The field's background, behind the card.
+    pub field: String,
+    pub title: String,
+    pub title_rule: String,
+    pub title_rule_px: f64,
+    pub body: String,
+}
+
+/// `rgb(r, g, b)` / `rgba(r, g, b, a)` to `[r, g, b]`.
+pub fn rgb(css: &str) -> [f64; 3] {
+    let inner = css
+        .split_once('(')
+        .and_then(|(_, r)| r.split_once(')'))
+        .map_or("", |(i, _)| i);
+    let v: Vec<f64> = inner
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    assert!(v.len() >= 3, "not an rgb colour: {css:?}");
+    [v[0], v[1], v[2]]
+}
+
+/// WCAG contrast ratio between two `rgb(...)` colours (1.0 = the same, 21.0 = black on white).
+pub fn contrast(a: &str, b: &str) -> f64 {
+    let lum = |c: [f64; 3]| {
+        let ch = |v: f64| {
+            let v = v / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+    };
+    let (x, y) = (lum(rgb(a)), lum(rgb(b)));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,8 +122,6 @@ pub struct CardMetrics {
     pub body: String,
     /// Line height of the text, in layout pixels.
     pub lh: f64,
-    /// `[top, bottom]` of each ruled line drawn on the card, relative to the top of the body.
-    pub rules: Vec<[f64; 2]>,
     pub font: f64,
     /// `[top, bottom]` of each line of text, relative to the top of the body.
     pub lines: Vec<[f64; 2]>,
@@ -953,6 +1000,17 @@ mod tests {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
         assert!(!still, "child {pid} outlived the thread that spawned it");
+    }
+
+    #[test]
+    fn contrast_follows_wcag() {
+        assert!((contrast("rgb(0, 0, 0)", "rgb(255, 255, 255)") - 21.0).abs() < 0.01);
+        assert!((contrast("rgb(255, 255, 255)", "rgb(0, 0, 0)") - 21.0).abs() < 0.01);
+        assert!((contrast("rgba(38, 43, 52, 1)", "rgb(38, 43, 52)") - 1.0).abs() < 1e-9);
+        // A dark low step (#171a1f against #262b34) is small but over 1.
+        let c = contrast("rgb(23, 26, 31)", "rgb(38, 43, 52)");
+        assert!(c > 1.1 && c < 1.5, "{c}");
+        assert_eq!(rgb("rgb(1, 2, 3)"), [1.0, 2.0, 3.0]);
     }
 
     #[test]
