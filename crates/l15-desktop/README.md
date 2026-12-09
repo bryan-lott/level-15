@@ -153,6 +153,17 @@ Hops, ms from the page dispatching the input event (one clock, CLOCK_MONOTONIC; 
 
 **Unknown.** The WebProcess main thread was only sampled by state (running / blocked in which syscall), not by function: no `perf` here, WebKit's internals have no symbols, and it cannot be hooked from the app, so what it does while running (32-40% of the time) is not attributed. The websocket delivery to the page takes 6-12 ms when the page is idle (still cells) against 2 ms while it is busy; the cause is not known. Real key presses, the input method and the XWayland compositing step after the UI process's paint are not in any number. The first-frame matching ("first WebView draw after the page applied the edits") can pick a frame one earlier than the one that really holds the change, so painted times are lower bounds, by at most one UI frame.
 
+### Follow-up measurements on the XWayland default (2026-12-09)
+
+Same runner and build as above (release selftest from 3900cdc, `scripts/keystroke-bench.py`), on the operator's session under XWayland; `ui_draw` = from the page applying the edits to the end of the GTK frame that draws them, ms.
+
+- **Native Wayland with `GDK_GL=always`** (GTK 3 paints the window with GL): GTK paint 12.6 → 6.3 ms p50 and 60 Hz painting while sliding, but input → painted is still 34.3 ms p50 sliding, against 27.8 under XWayland (3 runs each). The XWayland default stays.
+- **The remaining time on XWayland is not work but waiting for frames.** GTK paint is 0.5-0.9 ms, Rust 0.1 ms, IPC ≤ 0.4 ms. What remains is two waits on frame boundaries: the page's next `requestAnimationFrame` (5-12 ms p50) and then the GTK frame that draws the page's new frame (`ui_draw`). While cards slide, `ui_draw` is one frame in every run (15-16 ms, 13 runs). With the field still or hidden it is **constant within a run but different between runs, 1.5-18 ms** (base runs, field still: 15.0, 11.4, 6.5, 5.9, 8.6, 16.4, 13.6, 18.1): the offset between the page's frame timing and GTK's frame clock, fixed when the window starts.
+- **CSS ablations** (`L15_SELFTEST_CSS`, 3 runs each) were within that run-to-run spread: no `will-change`, no `isolation` on the panel, no card or paper transitions, no card animation. A first comparison against one 3-run baseline suggested "no transitions" saved 11 ms with the field still; a fresh baseline and the split ablations showed that was the random offset, not the CSS. Compare against a baseline from the same session, with 5+ runs, before believing a CSS effect.
+- **`WEBKIT_DISABLE_COMPOSITING_MODE=1`** (5 runs vs 5): no change (28.1 vs 27.2 ms p50 sliding; still 28.5 vs 25.5, inside the spread).
+
+So on XWayland nothing in the app's own code (Rust, CSS, DOM) is a measurable cost per keystroke any more; the latency is the frame pipeline: about 1.5-2 frames at 60 Hz. What could still move it, each needing its own measurement: (1) why the Rust → page websocket delivery takes 6 ms when the page is idle (field still) against 1.3 ms while it animates; (2) whether WebKit's display-refresh timing can be tied to GTK's frame clock under X11 (it is an engine internal); (3) a higher refresh rate (the operator's screens are 60 Hz; the pipeline scales with the frame interval).
+
 ### Profile of a slide under typing
 
 Measured with re-ranks and slides really happening under the keystrokes (`field_card_transitions_started` 28-34 in 108 keystrokes; `L15_FIELD_HOLD` unset, see below).
