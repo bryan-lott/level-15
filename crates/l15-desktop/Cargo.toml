@@ -13,7 +13,7 @@ default = ["gui"]
 gui = ["dep:dioxus", "dep:serde", "dep:webbrowser"]
 # `L15_SELFTEST=1 l15-desktop` drives the real window and creates cards in the store it is
 # pointed at. Off by default: a release build must not carry it.
-selftest = ["gui"]
+selftest = ["gui", "dep:libc", "dep:gtk"]
 # `L15_UITEST_STATE=file` makes the window write a JSON snapshot of what it shows (focus, fields,
 # list, element rectangles) after every change; crates/l15-uitest drives the window with real
 # X11 input and reads it. Off by default: a release build must not carry it.
@@ -29,6 +29,9 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 webbrowser = { version = "1", optional = true }
+# Selftest only: the raw CLOCK_MONOTONIC for the hop trace, and the window's GTK frame clock.
+libc = { version = "0.2", optional = true }
+gtk = { version = "0.18", optional = true }
 dioxus = { version = "0.7.10", default-features = false, features = ["macro", "html", "hooks", "signals", "launch", "desktop", "document"], optional = true }
 
 [[bin]]

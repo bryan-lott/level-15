@@ -191,11 +191,26 @@ const WRITE_JS: &str = r#"
 
 pub fn launch(api: String) {
     let _ = API.set(api);
+    #[allow(unused_mut)]
+    let mut size = (1280.0, 800.0);
+    // Selftest only: `L15_SELFTEST_SIZE=640x400` measures another window size (the paint cost on
+    // native Wayland follows the window's area, see the README).
+    #[cfg(feature = "selftest")]
+    if let Some((w, h)) = std::env::var("L15_SELFTEST_SIZE")
+        .ok()
+        .and_then(|v| {
+            v.split_once('x')
+                .map(|(w, h)| (w.to_string(), h.to_string()))
+        })
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+    {
+        size = (w, h);
+    }
     let cfg = Config::new()
         .with_window(
             WindowBuilder::new()
                 .with_title("level-15")
-                .with_inner_size(dioxus::desktop::LogicalSize::new(1280.0, 800.0)),
+                .with_inner_size(dioxus::desktop::LogicalSize::new(size.0, size.1)),
         )
         .with_menu(None)
         // The close button asks `Session` first; it closes the window itself when that is safe.
@@ -363,6 +378,10 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
         tokio::select! {
             msg = rx.next() => {
                 let Some(msg) = msg else { return };
+                #[cfg(feature = "selftest")]
+                if let Msg::Body { seq, .. } = &msg {
+                    crate::trace::mark("actor_start", *seq);
+                }
                 if !handle(&mut s, msg).await {
                     return;
                 }
@@ -405,6 +424,8 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
             fetch = None;
         }
         view.set(s.app.clone());
+        #[cfg(feature = "selftest")]
+        crate::trace::mark("actor_done", 0);
     }
 }
 
@@ -412,6 +433,10 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
 async fn forward_dom(ui: Coroutine<Msg>) {
     let mut ev = document::eval(&format!("{INSTALL_JS}\nawait dioxus.recv();"));
     while let Ok(dom) = ev.recv::<Dom>().await {
+        #[cfg(feature = "selftest")]
+        if let Dom::Input { seq, .. } = &dom {
+            crate::trace::mark("rust_recv", *seq);
+        }
         ui.send(match dom {
             Dom::Input {
                 epoch,
@@ -499,6 +524,8 @@ fn Root() -> Element {
     let focus_title = st.focus_title;
     let fld = &st.field;
     let linked = linked.read();
+    #[cfg(feature = "selftest")]
+    crate::trace::mark("render", 0);
     let (body_len, title_len) = st.editor.as_ref().map_or((0, 0), |e| {
         (
             l15_core::visible_len(e.preview()),
