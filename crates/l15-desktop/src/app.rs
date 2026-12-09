@@ -363,6 +363,10 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
         tokio::select! {
             msg = rx.next() => {
                 let Some(msg) = msg else { return };
+                #[cfg(feature = "selftest")]
+                if let Msg::Body { seq, .. } = &msg {
+                    crate::trace::mark("actor_start", *seq);
+                }
                 if !handle(&mut s, msg).await {
                     return;
                 }
@@ -405,6 +409,8 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
             fetch = None;
         }
         view.set(s.app.clone());
+        #[cfg(feature = "selftest")]
+        crate::trace::mark("actor_done", 0);
     }
 }
 
@@ -412,6 +418,10 @@ async fn actor(mut rx: UnboundedReceiver<Msg>, mut view: Signal<State>, api: Str
 async fn forward_dom(ui: Coroutine<Msg>) {
     let mut ev = document::eval(&format!("{INSTALL_JS}\nawait dioxus.recv();"));
     while let Ok(dom) = ev.recv::<Dom>().await {
+        #[cfg(feature = "selftest")]
+        if let Dom::Input { seq, .. } = &dom {
+            crate::trace::mark("rust_recv", *seq);
+        }
         ui.send(match dom {
             Dom::Input {
                 epoch,
@@ -499,6 +509,8 @@ fn Root() -> Element {
     let focus_title = st.focus_title;
     let fld = &st.field;
     let linked = linked.read();
+    #[cfg(feature = "selftest")]
+    crate::trace::mark("render", 0);
     let (body_len, title_len) = st.editor.as_ref().map_or((0, 0), |e| {
         (
             l15_core::visible_len(e.preview()),

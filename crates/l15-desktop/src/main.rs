@@ -1,7 +1,11 @@
 //! `l15-desktop [--api URL]`: Dioxus desktop client for a running level-15 API.
 mod app;
 #[cfg(feature = "selftest")]
+mod prof;
+#[cfg(feature = "selftest")]
 mod selftest;
+#[cfg(feature = "selftest")]
+mod trace;
 #[cfg(feature = "uitest")]
 mod uitest;
 
