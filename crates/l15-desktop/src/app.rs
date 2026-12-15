@@ -206,12 +206,20 @@ pub fn launch(api: String) {
     {
         size = (w, h);
     }
+    #[allow(unused_mut)]
+    let mut window = WindowBuilder::new()
+        .with_title("level-15")
+        .with_inner_size(dioxus::desktop::LogicalSize::new(size.0, size.1));
+    // Selftest only, an experiment: `L15_SELFTEST_APP_PAINTABLE=1` stops GTK 3 painting the
+    // window's own background under the WebView every frame (wry issue 890 reports a full-window
+    // software fill per frame on Wayland from that). The page's body is opaque.
+    #[cfg(feature = "selftest")]
+    if std::env::var("L15_SELFTEST_APP_PAINTABLE").as_deref() == Ok("1") {
+        use dioxus::desktop::tao::platform::unix::WindowBuilderExtUnix;
+        window = window.with_app_paintable(true);
+    }
     let cfg = Config::new()
-        .with_window(
-            WindowBuilder::new()
-                .with_title("level-15")
-                .with_inner_size(dioxus::desktop::LogicalSize::new(size.0, size.1)),
-        )
+        .with_window(window)
         .with_menu(None)
         // The close button asks `Session` first; it closes the window itself when that is safe.
         .with_close_behaviour(WindowCloseBehaviour::WindowHides)

@@ -43,6 +43,14 @@ fn gdk_event(line: String) {
 
 /// The Rust marks and GDK events recorded so far, as JSON arrays.
 pub fn dump() -> (String, String) {
+    // When Dioxus actually wrote each edits message to its websocket (vendored dioxus-desktop).
+    for (a, b) in dioxus::desktop::l15_probe::take() {
+        if ON.load(Ordering::Relaxed) {
+            let mut m = MARKS.lock().unwrap();
+            m.push(("ws_send", 0, a));
+            m.push(("ws_sent", 0, b));
+        }
+    }
     let m: Vec<String> = MARKS
         .lock()
         .unwrap()
@@ -59,13 +67,15 @@ pub fn dump() -> (String, String) {
 /// whether the interpreter hooks were found.
 pub const HOOK_JS: &str = r#"
   if (!window.__h) {
-    const h = (window.__h = { raf: [], recv: [], flush: [], mut: [], rec: [], cur: 0, interp: false });
+    const h = (window.__h = { raf: [], ws: [], recv: [], flush: [], mut: [], rec: [], cur: 0, interp: false });
     const now = () => performance.now();
     const raf0 = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (cb) => raf0((ts) => { const a = now(); h.cur = ts; cb(ts); h.raf.push([ts, a, now()]); });
     const I = window.interpreter;
     if (I && I.rafEdits && I.flushQueuedBytes) {
       h.interp = true;
+      // The websocket message itself, before Dioxus reads its Blob (`blob.arrayBuffer()`, async).
+      if (I.edits && I.edits.addEventListener) I.edits.addEventListener('message', (e) => { if (e.data && e.data.size !== undefined) h.ws.push([now(), e.data.size]); });
       const r0 = I.rafEdits.bind(I);
       I.rafEdits = (b) => { h.recv.push([now(), b.byteLength]); return r0(b); };
       const f0 = I.flushQueuedBytes.bind(I);
@@ -73,7 +83,7 @@ pub const HOOK_JS: &str = r#"
     }
     new MutationObserver(() => h.mut.push(now())).observe(document.getElementById('pv'), { subtree: true, childList: true, characterData: true });
   }
-  window.__h.raf = []; window.__h.recv = []; window.__h.flush = []; window.__h.mut = []; window.__h.rec = [];
+  window.__h.raf = []; window.__h.ws = []; window.__h.recv = []; window.__h.flush = []; window.__h.mut = []; window.__h.rec = [];
   dioxus.send(window.__h.interp);
 "#;
 
