@@ -12,6 +12,11 @@ with the round-trip calibration the selftest did):
   rust_handle  Rust receives -> the actor has handled it (session + view.set)
   rust_render  actor done -> Root component renders (Dioxus builds the new VDOM)
   to_page      render -> the edits arrive in the page (websocket message, interpreter.rafEdits)
+  ws_message   render -> the websocket 'message' event in the page (first part of to_page)
+  to_ws_send   render -> Dioxus's websocket thread starts writing the edits (needs the send probe from branch card/pop-latency)
+  ws_write     that write (tungstenite send + flush)
+  ws_wire      write done -> the page's 'message' event (kernel, WebKit NetworkProcess, IPC, WebProcess)
+  blob_read    that event -> rafEdits (Dioxus reads the message's Blob with arrayBuffer(); rest of to_page)
   wait_raf     edits arrived -> the animation frame that applies them starts (flushQueuedBytes)
   apply        flushQueuedBytes (DOM edits applied)
   mutation     applied -> MutationObserver on #pv fires
@@ -86,6 +91,8 @@ def analyse(path):
     start_by_seq = {s: ns for s, ns in marks.get("actor_start", [])}
     done = [ns for _, ns in marks.get("actor_done", [])]
     render = [ns for _, ns in marks.get("render", [])]
+    ws_send = sorted(ns for _, ns in marks.get("ws_send", []))
+    ws_sent = sorted(ns for _, ns in marks.get("ws_sent", []))
     # GDK
     aps, bps, wds, pres = {}, {}, [], {}
     for e in t["gdk"]:
@@ -114,6 +121,7 @@ def analyse(path):
     for ph in t["phases"]:
         pg = ph["page"]
         recv = [pm(r[0]) for r in pg["recv"]]
+        wsm = [pm(r[0]) for r in pg.get("ws", [])]
         flush = [(pm(f[0]), pm(f[1]), pm(f[2])) for f in pg["flush"]]
         muts = [pm(m) for m in pg["mut"]]
         rows = []
@@ -144,6 +152,16 @@ def analyse(path):
             r["rust_render"] = (rn - ad) / 1e6
             if rc is not None:
                 r["to_page"] = (rc - rn) / 1e6
+                wm = next((x for x in wsm if rn - 1e6 <= x <= rc + 1e6), None)
+                if wm is not None:
+                    r["ws_message"] = (wm - rn) / 1e6
+                    r["blob_read"] = (rc - wm) / 1e6
+                    sd = next((x for x in ws_send if x >= rn), None)
+                    if sd is not None and sd <= wm:
+                        r["to_ws_send"] = (sd - rn) / 1e6
+                        se = next((x for x in ws_sent if x >= sd), sd)
+                        r["ws_write"] = (se - sd) / 1e6
+                        r["ws_wire"] = (wm - se) / 1e6
                 r["wait_raf"] = (fs - rc) / 1e6
             r["apply"] = (fe - fs) / 1e6
             r["mutation"] = (m - fe) / 1e6
@@ -181,7 +199,7 @@ def analyse(path):
     return out
 
 
-HOPS = ["to_rust", "rust_handle", "rust_render", "to_page", "wait_raf", "apply", "mutation", "dispatch_to_applied",
+HOPS = ["to_rust", "rust_handle", "rust_render", "to_ws_send", "ws_write", "ws_wire", "ws_message", "blob_read", "to_page", "wait_raf", "apply", "mutation", "dispatch_to_applied",
         "ui_draw", "painted", "total_painted", "commit", "gdk_presented", "presented", "total"]
 
 

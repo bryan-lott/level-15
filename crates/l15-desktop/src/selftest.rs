@@ -502,5 +502,5 @@ async fn typing_phase(p: &str, text: &str, rec: &mut impl FnMut(&str, String)) -
             rec("page_frame_gap_worst_ms", worst);
         }
     }
-    js::<String>("dioxus.send(JSON.stringify({ raf: window.__h.raf, recv: window.__h.recv, flush: window.__h.flush, mut: window.__h.mut, rec: window.__h.rec, interp: window.__h.interp, tr: window.__tr, fm: window.__fm }))").await
+    js::<String>("dioxus.send(JSON.stringify({ raf: window.__h.raf, ws: window.__h.ws, recv: window.__h.recv, flush: window.__h.flush, mut: window.__h.mut, rec: window.__h.rec, interp: window.__h.interp, tr: window.__tr, fm: window.__fm }))").await
 }
