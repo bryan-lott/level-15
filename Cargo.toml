@@ -29,7 +29,8 @@ debug = "line-tables-only"
 [profile.mutants.package."*"]
 debug = false
 
-# Latency experiment only (card/pop-latency): dioxus-desktop 0.7.10 with a websocket send probe
-# and an L15_EXP_NODELAY switch. Never merge this patch section as is.
+# dioxus-desktop 0.7.10 with one change: edits reach the page through WebKit script evaluation
+# instead of Dioxus's localhost websocket, which costs 7-12 ms per update in WebKitGTK
+# (crates/l15-desktop/README.md, "Pop!_OS / COSMIC"). See vendor/dioxus-desktop/L15-PATCH.md.
 [patch.crates-io]
 dioxus-desktop = { path = "vendor/dioxus-desktop" }

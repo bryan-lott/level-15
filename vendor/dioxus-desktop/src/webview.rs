@@ -585,26 +585,18 @@ impl WebviewInstance {
             self.edits
                 .wry_queue
                 .with_mutation_state_mut(|f| self.dom.render_immediate(f));
-            // level-15 experiment: L15_EXP_EVAL_EDITS=1 hands the edits to the page through
-            // WebKit's script evaluation (UI process -> WebProcess IPC) instead of the localhost
-            // websocket, and does not wait for the page's ack before the next render.
-            if std::env::var("L15_EXP_EVAL_EDITS").as_deref() == Ok("1")
-                && crate::l15_probe::WS_ACKED.load(std::sync::atomic::Ordering::SeqCst)
-            {
-                use base64::Engine;
-                let bytes = self
-                    .edits
-                    .wry_queue
-                    .with_mutation_state_mut(|m| m.export_memory());
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            // level-15 patch: once the page is connected, hand it the edits through WebKit's
+            // script evaluation instead of the localhost websocket (7-12 ms faster on WebKitGTK).
+            // The page still acknowledges over the websocket, so Dioxus keeps waiting for it.
+            let webview = &self.desktop_context.webview;
+            self.edits.wry_queue.send_edits_with(|bytes| {
                 let t0 = crate::l15_probe::mono_ns();
-                _ = self.desktop_context.webview.evaluate_script(&format!(
-                    "window.interpreter.rafEdits(Uint8Array.from(atob('{b64}'), c => c.charCodeAt(0)).buffer)"
-                ));
-                crate::l15_probe::SENT.lock().unwrap().push((t0, crate::l15_probe::mono_ns()));
-                continue;
-            }
-            self.edits.wry_queue.send_edits();
+                let ok = webview
+                    .evaluate_script(&crate::edits::eval_edits_script(bytes))
+                    .is_ok();
+                crate::l15_probe::record(t0, crate::l15_probe::mono_ns());
+                ok
+            });
         }
     }
 

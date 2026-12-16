@@ -51,12 +51,16 @@ impl WryQueue {
         callback(&mut inner.mutation_state)
     }
 
-    /// Send a list of mutations to the webview
-    pub(crate) fn send_edits(&self) {
+    /// Send a list of mutations to the webview. While the page is connected, `deliver` is offered
+    /// the bytes first (level-15: script evaluation); if it returns false they go over the websocket.
+    pub(crate) fn send_edits_with(&self, deliver: impl FnOnce(&[u8]) -> bool) {
         let mut myself = self.inner.borrow_mut();
         let webview_id = myself.location.webview_id;
         let serialized_edits = myself.mutation_state.export_memory();
-        let receiver = myself.websocket.send_edits(webview_id, serialized_edits);
+        let deliver = edits_via_eval_enabled().then_some(deliver);
+        let receiver = myself
+            .websocket
+            .send_edits(webview_id, serialized_edits, deliver);
         myself.edits_in_progress = Some(receiver);
     }
 
@@ -276,10 +280,6 @@ impl EditWebsocket {
         };
 
         // Accept the websocket connection while reading the path and setting the location
-        // level-15 experiment: L15_EXP_NODELAY=1 turns Nagle's algorithm off on the edits socket.
-        if std::env::var("L15_EXP_NODELAY").as_deref() == Ok("1") {
-            let _ = stream.set_nodelay(true);
-        }
         let mut websocket = match tungstenite::accept_hdr(stream, on_request) {
             Ok(ws) => ws,
             Err(e) => {
@@ -310,15 +310,17 @@ impl EditWebsocket {
             let mut queued_message = None;
             // Wait until there are edits ready to send
             'connection: while let Ok(msg) = edits_incoming_rx.recv() {
-                let data = msg.edits.clone();
+                let frame = msg.outgoing_frame();
                 queued_message = Some(msg);
-                // Send the edits to the webview
-                let t0 = crate::l15_probe::mono_ns();
-                let sent = websocket.send(tungstenite::Message::Binary(data.into()));
-                crate::l15_probe::SENT.lock().unwrap().push((t0, crate::l15_probe::mono_ns()));
-                if let Err(e) = sent {
-                    tracing::error!("Error sending edits to webview: {}", e);
-                    break 'connection;
+                // Send the edits to the webview, unless they already went by script evaluation
+                if let Some(frame) = frame {
+                    let t0 = crate::l15_probe::mono_ns();
+                    let sent = websocket.send(frame);
+                    crate::l15_probe::record(t0, crate::l15_probe::mono_ns());
+                    if let Err(e) = sent {
+                        tracing::error!("Error sending edits to webview: {}", e);
+                        break 'connection;
+                    }
                 }
 
                 // Wait for the webview to apply the edits
@@ -337,7 +339,6 @@ impl EditWebsocket {
                 }
 
                 let msg = queued_message.take().expect("Message should be set here");
-                crate::l15_probe::WS_ACKED.store(true, std::sync::atomic::Ordering::SeqCst);
 
                 // Notify that the edits have been applied
                 if msg.response.send(()).is_err() {
@@ -347,7 +348,8 @@ impl EditWebsocket {
             tracing::trace!("Webview {} closed the connection", location.webview_id);
             let mut connection = WebviewConnectionState::default();
             if let Some(msg) = queued_message {
-                connection.add_message_pair(msg);
+                // The page that got it is gone: the next connection needs it over the websocket.
+                connection.add_message_pair(msg.undelivered());
             }
             connections_
                 .write()
@@ -401,10 +403,16 @@ impl EditWebsocket {
         }
     }
 
-    fn send_edits(&mut self, webview: u32, edits: Vec<u8>) -> oneshot::Receiver<()> {
+    fn send_edits(
+        &mut self,
+        webview: u32,
+        edits: Vec<u8>,
+        deliver: Option<impl FnOnce(&[u8]) -> bool>,
+    ) -> oneshot::Receiver<()> {
+        // The lock is held across `deliver`, so the connection can't change state in between.
         let mut connections_mut = self.connections.write().unwrap();
         let connection = connections_mut.entry(webview).or_default();
-        connection.add_message(edits)
+        connection.add_message(edits, deliver)
     }
 }
 
@@ -430,10 +438,21 @@ impl Default for WebviewConnectionState {
 impl WebviewConnectionState {
     /// Add a message to the active connection or queue and return a receiver that will be resolved
     /// when the webview has applied the edits.
-    fn add_message(&mut self, edits: Vec<u8>) -> oneshot::Receiver<()> {
+    /// If the page is connected and `deliver` is given and succeeds, the edits are marked as
+    /// delivered and the websocket thread only waits for the page's acknowledgement.
+    fn add_message(
+        &mut self,
+        edits: Vec<u8>,
+        deliver: Option<impl FnOnce(&[u8]) -> bool>,
+    ) -> oneshot::Receiver<()> {
         let (response_sender, response_receiver) = oneshot::channel();
+        let delivered = match (&*self, deliver) {
+            (WebviewConnectionState::Connected { .. }, Some(deliver)) => deliver(&edits),
+            _ => false,
+        };
         let pair = MsgPair {
             edits,
+            delivered,
             response: response_sender,
         };
         self.add_message_pair(pair);
@@ -456,7 +475,139 @@ impl WebviewConnectionState {
 
 struct MsgPair {
     edits: Vec<u8>,
+    /// level-15: already handed to the page by script evaluation; only its ack is outstanding.
+    delivered: bool,
     response: oneshot::Sender<()>,
+}
+
+impl MsgPair {
+    /// The websocket frame to send for this message, if it still has to go over the socket.
+    fn outgoing_frame(&self) -> Option<tungstenite::Message> {
+        (!self.delivered).then(|| tungstenite::Message::Binary(self.edits.clone().into()))
+    }
+
+    fn undelivered(self) -> Self {
+        MsgPair {
+            delivered: false,
+            ..self
+        }
+    }
+}
+
+/// level-15: script that hands an edits batch to the Dioxus interpreter in the page, the same
+/// call the websocket's message handler makes.
+pub(crate) fn eval_edits_script(edits: &[u8]) -> String {
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, edits);
+    format!("window.interpreter.rafEdits(Uint8Array.from(atob('{b64}'),c=>c.charCodeAt(0)).buffer)")
+}
+
+/// level-15: edits go by script evaluation unless `L15_EDITS_VIA_WEBSOCKET=1` (for A/B runs).
+fn edits_via_eval_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| eval_enabled_for(std::env::var("L15_EDITS_VIA_WEBSOCKET").ok().as_deref()))
+}
+
+fn eval_enabled_for(via_websocket: Option<&str>) -> bool {
+    via_websocket != Some("1")
+}
+
+#[cfg(test)]
+mod l15_tests {
+    use super::*;
+
+    fn pair(delivered: bool) -> (MsgPair, oneshot::Receiver<()>) {
+        let (tx, rx) = oneshot::channel();
+        let p = MsgPair { edits: vec![1, 2, 3], delivered, response: tx };
+        (p, rx)
+    }
+
+    fn connected() -> (WebviewConnectionState, std::sync::mpsc::Receiver<MsgPair>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (WebviewConnectionState::Connected { edits_outgoing: tx }, rx)
+    }
+
+    #[test]
+    fn script_carries_the_exact_bytes_to_raf_edits() {
+        let bytes: Vec<u8> = (0..=255u8).chain([0, 255, 39, 92]).collect();
+        let s = eval_edits_script(&bytes);
+        let prefix = "window.interpreter.rafEdits(Uint8Array.from(atob('";
+        let suffix = "'),c=>c.charCodeAt(0)).buffer)";
+        assert!(s.starts_with(prefix) && s.ends_with(suffix), "{s}");
+        let b64 = &s[prefix.len()..s.len() - suffix.len()];
+        assert!(!b64.contains('\'') && !b64.contains('\\'));
+        let back = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap();
+        assert_eq!(back, bytes);
+    }
+
+    #[test]
+    fn connected_and_delivered_skips_the_websocket_frame() {
+        let (mut c, rx) = connected();
+        let mut seen = None;
+        let _ack = c.add_message(vec![7, 8], Some(|b: &[u8]| {
+            seen = Some(b.to_vec());
+            true
+        }));
+        assert_eq!(seen, Some(vec![7, 8]));
+        let m = rx.try_recv().unwrap();
+        assert!(m.delivered);
+        assert_eq!(m.edits, vec![7, 8]);
+        assert!(m.outgoing_frame().is_none());
+    }
+
+    #[test]
+    fn failed_delivery_falls_back_to_the_websocket() {
+        let (mut c, rx) = connected();
+        let _ack = c.add_message(vec![7], Some(|_: &[u8]| false));
+        let m = rx.try_recv().unwrap();
+        assert!(!m.delivered);
+        assert_eq!(m.outgoing_frame(), Some(tungstenite::Message::Binary(vec![7].into())));
+    }
+
+    #[test]
+    fn no_deliverer_uses_the_websocket() {
+        let (mut c, rx) = connected();
+        let _ack = c.add_message(vec![7], None::<fn(&[u8]) -> bool>);
+        assert!(!rx.try_recv().unwrap().delivered);
+    }
+
+    #[test]
+    fn pending_page_is_never_offered_the_edits() {
+        let mut c = WebviewConnectionState::default();
+        let _ack = c.add_message(vec![7], Some(|_: &[u8]| -> bool { panic!("offered while pending") }));
+        match c {
+            WebviewConnectionState::Pending { pending } => {
+                assert_eq!(pending.len(), 1);
+                assert!(!pending[0].delivered);
+            }
+            _ => panic!("state changed"),
+        }
+    }
+
+    #[test]
+    fn requeued_message_goes_over_the_websocket_again() {
+        let (p, _rx) = pair(true);
+        let p = p.undelivered();
+        assert!(!p.delivered);
+        assert_eq!(p.edits, vec![1, 2, 3]);
+        assert!(p.outgoing_frame().is_some());
+    }
+
+    #[test]
+    fn ack_still_resolves_the_render_wait() {
+        let (mut c, rx) = connected();
+        let mut ack = c.add_message(vec![7], Some(|_: &[u8]| true));
+        assert!(ack.try_recv().unwrap().is_none());
+        rx.try_recv().unwrap().response.send(()).unwrap();
+        assert_eq!(ack.try_recv().unwrap(), Some(()));
+    }
+
+    #[test]
+    fn env_switch_only_disables_on_exactly_one() {
+        assert!(eval_enabled_for(None));
+        assert!(eval_enabled_for(Some("0")));
+        assert!(eval_enabled_for(Some("")));
+        assert!(!eval_enabled_for(Some("1")));
+    }
 }
 
 const KEY_SIZE: usize = 256;

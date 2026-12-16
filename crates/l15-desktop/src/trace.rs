@@ -26,6 +26,7 @@ pub fn mono_ns() -> i64 {
 
 pub fn enable() {
     ON.store(true, Ordering::SeqCst);
+    dioxus::desktop::l15_probe::enable();
 }
 
 /// Record that `what` happened now (for input events, `seq` is the page's input sequence number).

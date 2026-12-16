@@ -34,14 +34,23 @@ mod mobile_shortcut;
 /// The main entrypoint for this crate
 pub mod launch;
 
-/// level-15 latency experiment (not upstream): when each edits message went out on the websocket.
+/// level-15 patch (not upstream): when each edits message was handed to the page, for the
+/// latency selftest. Records nothing unless `enable()` was called.
 #[doc(hidden)]
 pub mod l15_probe {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
-    /// (CLOCK_MONOTONIC ns before `websocket.send`, after it returned).
-    pub static SENT: Mutex<Vec<(i64, i64)>> = Mutex::new(Vec::new());
-    /// The page has acknowledged at least one edits message (its interpreter is up).
-    pub static WS_ACKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+    /// (CLOCK_MONOTONIC ns before the edits were handed over, after).
+    static SENT: Mutex<Vec<(i64, i64)>> = Mutex::new(Vec::new());
+    pub fn enable() {
+        ENABLED.store(true, Ordering::SeqCst);
+    }
+    pub(crate) fn record(t0: i64, t1: i64) {
+        if ENABLED.load(Ordering::Relaxed) {
+            SENT.lock().unwrap().push((t0, t1));
+        }
+    }
     pub fn mono_ns() -> i64 {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: `t` is a valid timespec; CLOCK_MONOTONIC always exists on Linux.
