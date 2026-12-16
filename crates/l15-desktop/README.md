@@ -157,27 +157,25 @@ Hops, ms from the page dispatching the input event (one clock, CLOCK_MONOTONIC; 
 
 Environment: Pop!_OS 26.04, COSMIC (cosmic-comp), Xwayland 24.1.10, Mesa 26.2.3, RX 9060 XT (WebKit and the app use renderD129, the AMD card), three 4K 60 Hz screens at 100%, GTK 3.24.52, WebKitGTK 2.52.6, dioxus-desktop 0.7.10 / wry 0.53.5. Release selftest builds of b00cb80 plus probes (branch `card/pop-latency`), `scripts/keystroke-bench.py`, 5 runs per cell; input → painted p50/p95 ms.
 
-**Baseline on COSMIC** (5 runs each, screens on):
+**Only the attended run counts.** The morning runs were unattended: the screens had blanked or the session had locked. Under those conditions the edits websocket took 7-12 ms to reach the page and changing the transport looked like a 10-15 ms win. On the unlocked desktop with the screens on, neither holds. Those numbers are kept in `target/pop-*` but are not results.
+
+**Attended desktop, same binary, same session** (`target/pop-desk2`; per-run p50s in brackets):
 
 | cell | sliding | still |
 |---|---|---|
-| native Wayland | 20.1 / 36.3 | 20.9 / 22.6 |
-| XWayland (current default) | 23.9 / 37.1 | 16.9 / 32.5 |
+| native Wayland, websocket | 19.5 / 31.9 [18.1-20.1] | 19.1 / 21.1 [19.0-19.5] |
+| native Wayland, script evaluation | 17.1 / 23.8 [16.9-17.4] | 17.4 / 20.1 [17.0-18.8] |
+| XWayland (current default), websocket | 23.2 / 32.2 [22.8-23.6] | 22.8 / 24.5 [22.4-23.3] |
+| XWayland, script evaluation | 22.6 / 28.4 [17.3-23.3] | 22.7 / 24.0 [22.4-22.9] |
 
-On COSMIC, native Wayland is no longer worse than XWayland: GTK 3's per-frame software paint costs 5 ms here (13.8 ms on KDE at 125%), because the window is drawn at scale 1.
+- **Native Wayland beats XWayland on COSMIC by 3.5-4 ms in every run.** GTK 3's per-frame software paint is ~1.6-5 ms here, against 13.8 ms on KDE at 125%, because the window is drawn at scale 1.
+- **The websocket is not a bottleneck on an attended desktop.** The send-to-`message` time (`ws_wire`) is 0.6 ms p50 and the whole Rust → page hop is 1.2 ms. Delivering the edits by `evaluate_script` instead saves about 2 ms on native Wayland, in every run, and nothing clear on XWayland. `TCP_NODELAY` made no difference.
+- **Where the time goes:**
+  - About 13 ms (`wait_raf`) is the edits waiting in the page for its next animation frame, where Dioxus applies them.
+  - Another 3.5-4.5 ms (`ui_draw`) goes to GTK drawing the result.
+  - The 13 ms is nearly constant because the selftest's keystrokes keep a fixed phase against the 60 Hz frame clock. Real typing lands at random phases, so the expected wait is half a frame (~8 ms).
+  - What remains is the one-frame pipeline of a 60 Hz display, not work in level-15 or Dioxus.
 
-**The biggest hop is now the edits websocket.** Dioxus renders in 0.1 ms and its websocket thread writes the edits in under 0.05 ms, 0.2 ms after the render (probe in a vendored dioxus-desktop). The page's `message` event then comes 7-12 ms later (`ws_wire`); reading the Blob adds nothing. While that message is in flight, the WebProcess main thread is idle in `poll` most of the time (thread sampler), so the delay is in WebKit's websocket delivery path (kernel → NetworkProcess → IPC → WebProcess), not busy work. `TCP_NODELAY` on the socket made no difference (5 runs each, both backends).
-
-**Experiment: edits through script evaluation instead of the websocket** (`L15_EXP_EVAL_EDITS=1`, vendored dioxus-desktop: the bytes are base64 in `evaluate_script` calling `interpreter.rafEdits`; it also drops Dioxus's wait for the page's ack). Keystroke → edits applied in the page: 14-15 ms → 2 ms p50. Input → painted:
-
-| run | cell | base sliding | eval sliding | base still | eval still |
-|---|---|---|---|---|---|
-| Xvfb (screens irrelevant) | X11 | 22.3 / 32.5 | **12.2 / 23.7** | 27.7 / 35.3 | **12.4 / 13.2** |
-| COSMIC, screen locked* | XWayland | 20.7 / 34.2 | **15.9 / 25.6** | 16.3 / 30.6 | 16.4 / 17.4 |
-
-\* The session locked partway through the unattended runs (from about 08:55): native Wayland windows then get no frame callbacks, so those cells have no paint data, and the XWayland cell's paint timing is not the real screen's. The page-side hops (keystroke → applied) are unaffected and show the same 12-13 ms cut. The selftest's functional checks gave the same results with both transports.
-
-What is left after the change is the wait for GTK's next frame (`ui_draw`, 9-14 ms): the two-clocks problem described below.
 
 ### Follow-up measurements on the XWayland default (2026-12-09)
 
