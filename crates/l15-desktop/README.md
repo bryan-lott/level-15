@@ -110,12 +110,36 @@ keystrokes, re-ranks and slides happening, 3 runs per row, ms):
 GPU vs software rendering and the display scale made no difference; the native Wayland path of
 WebKitGTK did (even the page's own work doubles there). These columns end when the preview's DOM
 has changed, before anything is painted or presented; "Where the keystroke time goes" below
-measures to the pixels and says why Wayland is slower. So the app starts on XWayland when an X
-server is reachable (`config::gdk_backend_to_force`): set `GDK_BACKEND` yourself, or
-`L15_WAYLAND=1`, to keep native Wayland. With KWin's "legacy applications scale themselves"
+measures to the pixels and says why Wayland is slower. Until 2026-12-16 the app therefore forced
+XWayland whenever an X server was reachable. It no longer does: on COSMIC native Wayland is the
+faster backend (next section), so GTK's own choice applies, and `GDK_BACKEND=x11` selects XWayland
+on KDE at fractional scaling. With KWin's "legacy applications scale themselves"
 setting the XWayland window is sharp at 125%. Drawing the background cards as app panels instead of paper
 made no measurable difference to these numbers (it is a look change). The p95 still goes over 33 ms
 in some runs.
+
+### Pop!_OS / COSMIC, and the edits websocket (2026-12-15)
+
+Environment: Pop!_OS 26.04, COSMIC (cosmic-comp), Xwayland 24.1.10, Mesa 26.2.3, RX 9060 XT (WebKit and the app use renderD129, the AMD card), three 4K 60 Hz screens at 100%, GTK 3.24.52, WebKitGTK 2.52.6, dioxus-desktop 0.7.10 / wry 0.53.5. Release selftest builds of b00cb80 plus probes (branch `card/pop-latency`), `scripts/keystroke-bench.py`, 5 runs per cell; input → painted p50/p95 ms.
+
+**Only the attended run counts.** The morning runs were unattended: the screens had blanked or the session had locked. Under those conditions the edits websocket took 7-12 ms to reach the page and changing the transport looked like a 10-15 ms win. On the unlocked desktop with the screens on, neither holds. Those numbers are kept in `target/pop-*` but are not results.
+
+**Attended desktop, same binary, same session** (`target/pop-desk2`; per-run p50s in brackets):
+
+| cell | sliding | still |
+|---|---|---|
+| native Wayland, websocket | 19.5 / 31.9 [18.1-20.1] | 19.1 / 21.1 [19.0-19.5] |
+| native Wayland, script evaluation | 17.1 / 23.8 [16.9-17.4] | 17.4 / 20.1 [17.0-18.8] |
+| XWayland (the old default), websocket | 23.2 / 32.2 [22.8-23.6] | 22.8 / 24.5 [22.4-23.3] |
+| XWayland, script evaluation | 22.6 / 28.4 [17.3-23.3] | 22.7 / 24.0 [22.4-22.9] |
+
+- **Native Wayland beats XWayland on COSMIC by 3.5-4 ms in every run.** GTK 3's per-frame software paint is ~1.6-5 ms here, against 13.8 ms on KDE at 125%, because the window is drawn at scale 1.
+- **The websocket is not a bottleneck on an attended desktop.** The send-to-`message` time (`ws_wire`) is 0.6 ms p50 and the whole Rust → page hop is 1.2 ms. Delivering the edits by `evaluate_script` instead saves about 2 ms on native Wayland, in every run, and nothing clear on XWayland. `TCP_NODELAY` made no difference.
+- **Where the time goes:**
+  - About 13 ms (`wait_raf`) is the edits waiting in the page for its next animation frame, where Dioxus applies them.
+  - Another 3.5-4.5 ms (`ui_draw`) goes to GTK drawing the result.
+  - The 13 ms is nearly constant because the selftest's keystrokes keep a fixed phase against the 60 Hz frame clock. Real typing lands at random phases, so the expected wait is half a frame (~8 ms).
+  - What remains is the one-frame pipeline of a 60 Hz display, not work in level-15 or Dioxus.
 
 ### Where the keystroke time goes
 

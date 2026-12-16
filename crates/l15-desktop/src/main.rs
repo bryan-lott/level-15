@@ -9,19 +9,12 @@ mod trace;
 #[cfg(feature = "uitest")]
 mod uitest;
 
-use l15_desktop::config::{Args, USAGE, gdk_backend_to_force, parse_args};
+use l15_desktop::config::{Args, USAGE, parse_args};
 
 fn main() {
-    let var = |k: &str| std::env::var(k).ok();
-    let gdk = var("GDK_BACKEND");
-    let wayland = var("L15_WAYLAND");
-    let display = var("DISPLAY");
-    if let Some(backend) =
-        gdk_backend_to_force(gdk.as_deref(), wayland.as_deref(), display.as_deref())
-    {
-        // SAFETY: first thing in main, before GTK or any other thread exists.
-        unsafe { std::env::set_var("GDK_BACKEND", backend) };
-    }
+    // GTK picks the backend: native Wayland in a Wayland session. On COSMIC that is 3.5-4 ms
+    // faster per keystroke than XWayland (README, "Pop!_OS / COSMIC"); `GDK_BACKEND=x11` still
+    // selects XWayland, which is faster on KDE at fractional scaling.
     match parse_args(std::env::args().skip(1), std::env::var("L15_API_URL").ok()) {
         Ok(Args::Run(api)) => app::launch(api),
         Ok(Args::Help) => println!("{USAGE}"),

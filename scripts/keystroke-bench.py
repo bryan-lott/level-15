@@ -12,7 +12,7 @@ Then summarize with scripts/keystroke-hops.py.
 --sample also runs scripts/thread-sampler.py on the app and its WebKit children for the whole run.
 Only the processes started here are touched (and stopped by PID).
 """
-import argparse, importlib.util, json, os, pathlib, re, subprocess, sys, threading, time
+import argparse, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -20,7 +20,8 @@ _spec = importlib.util.spec_from_file_location("thread_sampler", HERE / "thread-
 thread_sampler = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(thread_sampler)
 CELLS = {
-    "wayland": {"L15_WAYLAND": "1"},
+    "default": {},  # whatever the app picks with GDK_BACKEND unset
+    "wayland": {"GDK_BACKEND": "wayland"},
     "xwayland": {"GDK_BACKEND": "x11"},
 }
 
@@ -45,9 +46,11 @@ def main():
     for i in range(a.runs):
         for cell in a.cells.split(","):
             name = f"{cell}{a.tag}-{i}"
-            # With the screens blanked KWin sends no frame callbacks, requestAnimationFrame never
-            # fires and the page stays white: wake them first.
-            subprocess.run(["kscreen-doctor", "--dpms", "on"], capture_output=True)
+            # With the screens blanked the compositor sends no frame callbacks, requestAnimationFrame
+            # never fires and the page stays white: wake them first (KDE only; on COSMIC run the
+            # bench under `systemd-inhibit --what=idle` and keep the screens on).
+            if shutil.which("kscreen-doctor"):
+                subprocess.run(["kscreen-doctor", "--dpms", "on"], capture_output=True)
             api = subprocess.Popen([binp / "l15-api"], env={**os.environ, "L15_STORE": "mem", "L15_BIND": f"127.0.0.1:{port}"},
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             sampler = None
@@ -74,7 +77,9 @@ def main():
                     t1 = time.time()
                     while app.poll() is None and "field_still_field_at_start" not in (out / f"{name}.log").read_text() and time.time() - t1 < 120:
                         time.sleep(0.2)
-                    r = subprocess.run(["spectacle", "-b", "-n", "-a", "-o", str(out / f"{name}.png")], capture_output=True, text=True, timeout=30)
+                    shot = (["spectacle", "-b", "-n", "-a", "-o", str(out / f"{name}.png")] if shutil.which("spectacle")
+                            else ["cosmic-screenshot", "--interactive=false", "--notify=false", f"--save-dir={out}"])
+                    r = subprocess.run(shot, capture_output=True, text=True, timeout=30)
                     print("screenshot", r.returncode, flush=True)
                 t0 = time.time()
                 while app.poll() is None and time.time() - t0 < 240:
